@@ -1,0 +1,83 @@
+---
+title: "pay: The missing payment layer for HTTP"
+description: "pay wraps curl, wget, and AI agents to transparently handle HTTP 402 Payment Required challenges with stablecoin signing on Solana — no API keys required."
+---
+
+HTTP has always had a 402 Payment Required status code, but until now there has been no standard way for clients to actually pay and retry automatically. `pay` fills that gap: it wraps your existing HTTP clients and AI coding agents, detects when a server returns a 402 challenge, signs a stablecoin transaction using your local wallet, and retries the request — all without changing your workflow.
+
+## The problem
+
+Stablecoin-gated APIs return an HTTP 402 status with a payment challenge in their response headers. Without `pay`, calling one of these APIs with `curl` gives you a 402 and nothing else. With `pay`, the same call succeeds transparently:
+
+```bash
+# Without pay — you get a 402
+curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+
+# With pay — it handles the 402 challenge and returns the response
+pay --sandbox curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+```
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Transparent 402 handling" icon="circle-check">
+    Wrap any CLI — `curl`, `wget`, `claude`, `codex`, and more. When an API returns 402, `pay` detects the payment protocol, prepares the stablecoin transaction, asks the local wallet to authorize and sign it, then retries with the payment proof.
+  </Card>
+  <Card title="MPP and x402 support" icon="network-wired">
+    Supports both live payment standards on Solana: **MPP** (Machine Payments Protocol) and **x402**. Any stablecoin deployed to Solana is supported out of the box.
+  </Card>
+  <Card title="AI-native with MCP" icon="robot">
+    `pay` ships with a built-in Model Context Protocol (MCP) server. AI assistants such as Claude Code and Codex can request paid API calls through the same local wallet-approval flow.
+  </Card>
+  <Card title="Skills catalog" icon="magnifying-glass">
+    Browse, search, and install catalogs of paid API providers directly from the CLI. Add provider sources from GitHub or any URL.
+  </Card>
+  <Card title="Payment debugger" icon="bug">
+    An embedded Payment Debugger provides a local web UI that visualizes every 402 challenge-response cycle as a sequence diagram — showing exactly which headers were sent, which protocol was used, and where things went wrong. Nothing leaves your machine.
+  </Card>
+  <Card title="Secure key storage" icon="lock">
+    Your keys never touch disk in plaintext. `pay` stores keypairs in OS-native credential stores and requires local user approval (such as Touch ID) before signing any payment.
+  </Card>
+</CardGroup>
+
+## Supported payment protocols
+
+`pay` handles both standards currently deployed on Solana:
+
+- **[MPP](https://paymentauth.org/draft-solana-charge-00.html/)** — Machine Payments Protocol. Supports both single-charge and session-based (pull and push) flows.
+- **[x402](https://x402.org/)** — x402 Payment Protocol. Supports payment and sign-in-with-X (SIWX) challenges.
+
+When a server returns a 402, `pay` inspects the response headers to determine which protocol is in use and applies the correct signing flow automatically.
+
+## Supported wallets and authentication
+
+Keypairs are stored in the secure credential store native to your operating system. Authentication is required before signing a payment on mainnet.
+
+| Platform | Credential store | Auth method |
+|----------|-----------------|-------------|
+| macOS | macOS Keychain | Touch ID (biometric) |
+| Windows | Windows Credential Manager | Windows Hello |
+| Linux | GNOME Keyring via Secret Service | polkit prompt |
+| Any | 1Password vault via `op` CLI | 1Password authentication |
+| CI / scripts | File-based keypair | None (for automation) |
+
+<Note>
+  The biometric or password prompt is controlled per-account by the `auth_required` setting. It defaults to `true` on mainnet and `false` on localnet, so sandbox usage never requires approval.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Make your first paid API call in under two minutes.
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Install via Homebrew, npm, or build from source.
+  </Card>
+  <Card title="AI agent integration" icon="brain" href="/guides/ai-agents">
+    Run Claude Code or Codex with automatic payment support.
+  </Card>
+  <Card title="Payment protocols" icon="code-branch" href="/concepts/payment-protocols">
+    Learn how MPP and x402 work under the hood.
+  </Card>
+</CardGroup>

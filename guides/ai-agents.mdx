@@ -1,0 +1,151 @@
+---
+title: 'Using pay with AI Coding Agents (Claude & Codex)'
+description: 'Inject pay into Claude Code or OpenAI Codex so AI agents can make paid API calls through the same local wallet-approval flow as your own CLI commands.'
+---
+
+`pay` ships with a built-in [MCP](https://modelcontextprotocol.io/) server that lets AI coding agents — Claude Code, Claude Desktop, and OpenAI Codex — make payment-gated API calls through the same local wallet-approval flow you use from the terminal. When an agent calls a paid endpoint, `pay` intercepts the 402 challenge, prepares the stablecoin transaction, asks your wallet to authorize it, and retries with the payment proof — all without the agent needing to know anything about on-chain mechanics.
+
+## Quick start
+
+The fastest way to try this is with the `--sandbox` flag, which generates a funded ephemeral wallet automatically so you don't need to set up an account first.
+
+```bash
+# Launch Claude Code with pay injected
+pay --sandbox claude
+
+# Launch OpenAI Codex with pay injected
+pay --sandbox codex
+```
+
+Both commands start the agent with the pay MCP server pre-configured. Any arguments you pass after the agent name are forwarded to the underlying binary.
+
+## How the MCP integration works
+
+`pay mcp` starts the MCP server on stdio. It exposes the following tools to the agent:
+
+| Tool | Description |
+|------|-------------|
+| `curl` | Make an HTTP request with automatic 402 payment handling |
+| `search_catalog` | Search paid API services for a user task |
+| `list_catalog` | List all available pay APIs and skills |
+| `get_catalog_entry` | Get full details for a specific API service |
+| `get_balance` | Check stablecoin balances for the active account |
+| `topup` | Generate a QR code to fund the active account |
+| `create_skill` | Create or validate a pay-skills provider listing |
+
+The `curl` tool is the core of payment handling. When the agent calls `curl` on a payment-gated URL and receives a 402, `pay` prepares MPP, x402, or SIWX credentials, requests local wallet approval, then retries with the payment proof. The active account only needs supported stablecoins (USDC, USDT, or CASH) — server-side fee payers cover Solana network fees.
+
+## Automatic MCP setup
+
+`pay setup` installs the MCP server configuration into every supported agent it detects on your machine:
+
+```bash
+pay setup
+```
+
+Config locations by agent:
+
+| Agent | Config file |
+|-------|------------|
+| Claude Code | `~/.claude.json` |
+| Claude Desktop (macOS) | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| Claude Desktop (Windows) | `%APPDATA%\Claude\claude_desktop_config.json` |
+| Claude Desktop (Linux) | `~/.config/Claude/claude_desktop_config.json` |
+| Codex | `~/.codex/config.toml` |
+
+`pay setup` only writes to configs whose parent directories already exist, so it safely skips agents you haven't installed.
+
+After a `pay` upgrade, re-run setup to refresh the binary path in all configs:
+
+```bash
+pay setup --update
+```
+
+## Manual MCP configuration
+
+If you prefer to configure agents manually, the entry format is the same for all JSON-based configs (Claude Code and Claude Desktop):
+
+```json
+{
+  "mcpServers": {
+    "pay": {
+      "command": "/usr/local/bin/pay",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+For Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.pay]
+command = "/usr/local/bin/pay"
+args = ["mcp"]
+enabled = true
+enabled_tools = ["curl", "search_catalog", "list_catalog", "get_catalog_entry", "get_balance", "topup", "create_skill"]
+```
+
+Replace `/usr/local/bin/pay` with the path returned by `which pay`.
+
+## Account selection
+
+By default the agent session uses whatever account is active in `~/.config/pay/accounts.yml`. To use a specific account:
+
+```bash
+pay --account myaccount claude
+pay --account myaccount codex
+```
+
+The account name is passed to the MCP server via `PAY_ACTIVE_ACCOUNT` so any payment authorization prompts (Touch ID, Windows Hello, etc.) are tied to that account.
+
+## Capturing agent traffic in the debugger
+
+Add `--debugger` to see every 402 challenge-response cycle the agent triggers, rendered as a sequence diagram in a local web UI:
+
+```bash
+pay --debugger --sandbox claude
+pay --debugger --sandbox codex
+```
+
+This spins up a forward proxy and the Payment Debugger on port 1402 before launching the agent. The `PAY_DEBUGGER_PROXY` environment variable is set automatically so the MCP `curl` tool routes all requests through the proxy. See the [Payment Debugger guide](/guides/payment-debugger) for details on the UI.
+
+## Agent (headless) mode with NO_DNA
+
+When `NO_DNA` is set to any non-empty value, `pay` switches to agent mode: the TUI wallet-approval prompt is suppressed and payments are auto-approved. This follows the [NO_DNA standard](https://no-dna.org), which signals that the caller is a non-human operator. Output also switches to compact JSON.
+
+```bash
+NO_DNA=1 pay curl https://api.example.com/endpoint
+```
+
+<Warning>
+Auto-pay mode skips the interactive approval step. Only use `NO_DNA` in environments where you trust the code making the calls — for example, inside a sandboxed CI job with a dedicated funded account.
+</Warning>
+
+## Installing the pay agent skill
+
+The pay skill gives coding agents detailed instructions for using pay APIs, discovering endpoints via the catalog, and handling 402 flows. Install it with:
+
+```bash
+npx -y skills add https://github.com/solana-foundation/pay --skill pay -y
+```
+
+`pay setup` will offer to install this automatically if `npx` is available on your PATH. To reinstall after an update:
+
+```bash
+pay setup --update
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Agent says 'pay MCP not found' or tools are missing">
+    Run `pay setup` to (re)install the MCP config, then restart the agent. If the agent was already open it needs to be restarted to pick up config changes.
+  </Accordion>
+  <Accordion title="Payment prompt appears but agent is blocked waiting for it">
+    The agent pauses while `pay` shows the wallet-approval TUI. Approve the payment in your terminal to let the agent continue. If you want to suppress prompts entirely, set `NO_DNA=1` (see above).
+  </Accordion>
+  <Accordion title="'Failed to launch claude' or 'Failed to launch codex'">
+    The agent binary must be on your PATH. Install Claude Code with `npm install -g @anthropic-ai/claude-code` or Codex with `npm install -g @openai/codex`, then try again.
+  </Accordion>
+</AccordionGroup>

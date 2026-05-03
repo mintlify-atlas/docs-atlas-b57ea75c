@@ -1,0 +1,154 @@
+---
+title: 'How pay handles HTTP 402 payment challenges end-to-end'
+description: 'Step-by-step walkthrough of how pay intercepts HTTP 402 responses, resolves the matching wallet, signs the transaction, and retries the request.'
+---
+
+When an API returns a `402 Payment Required` response, `pay` acts as a transparent middleware layer between your CLI tool and the server. It detects the payment protocol, fetches the relevant wallet from your local account registry, signs the required transaction, and retries the original request with a valid payment proof — all without modifying your command.
+
+## End-to-end flow
+
+<Steps>
+  <Step title="You run a wrapped command">
+    You prefix any HTTP tool with `pay`:
+
+    ```bash
+    pay curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+    ```
+
+    `pay` executes the underlying tool (`curl`, `wget`, `http`, or the built-in `fetch`) normally, passing all your original arguments through unmodified.
+  </Step>
+
+  <Step title="pay watches the response status">
+    `pay` captures the response headers by appending `-D <tempfile>` to the `curl` invocation behind the scenes. If the response is anything other than `402`, the output is forwarded to stdout and `pay` exits transparently.
+  </Step>
+
+  <Step title="pay inspects the 402 headers">
+    On a `402` response, `pay` reads the response headers and identifies which payment protocol the server is advertising. It checks for:
+
+    - `WWW-Authenticate` headers containing an MPP challenge (Machine Payments Protocol)
+    - `X-PAYMENT-REQUIRED` or `PAYMENT-REQUIRED` headers containing an x402 challenge
+    - A `SIGN-IN-WITH-X` header for x402 wallet-based authentication flows
+  </Step>
+
+  <Step title="pay decodes the challenge">
+    Depending on the detected protocol, `pay` decodes either a `ChargeRequest` (MPP) or `PaymentRequirements` (x402) from the challenge. For MPP, the server can offer multiple alternatives — different networks or stablecoins — in a single `WWW-Authenticate` response.
+
+    For an MPP charge challenge, the decoded request includes fields like:
+    - `amount` — the amount to pay (e.g. `"1.00"`)
+    - `currency` — the token (e.g. `"USDC"`)
+    - `recipient` — the payee's public key
+    - `description` — human-readable reason for the charge
+    - `method_details.network` — the Solana cluster to use (e.g. `"mainnet"`, `"localnet"`)
+  </Step>
+
+  <Step title="pay selects the wallet">
+    `pay` looks up your `~/.config/pay/accounts.yml` registry and finds the account registered for the matching network. When multiple MPP challenges are offered, `mpp::select_challenge_by_balance` picks the one where your wallet has sufficient funds.
+
+    If `--sandbox` is active (or the challenge is from a Surfpool-backed gateway), `pay` lazily generates an ephemeral wallet for `localnet` on first use and funds it automatically via Surfpool.
+  </Step>
+
+  <Step title="pay signs the transaction">
+    `pay` loads the keypair from your configured keystore backend — macOS Keychain, Windows Credential Manager, GNOME Keyring, 1Password, or a file. For mainnet accounts with `auth_required: true`, this triggers a biometric prompt:
+
+    - **macOS** — Touch ID dialog
+    - **Windows** — Windows Hello prompt
+    - **Linux** — polkit / GNOME Keyring password prompt
+
+    The signed transaction is encoded into an `Authorization` header (MPP) or a `PAYMENT-SIGNATURE` / `X-PAYMENT` header (x402).
+  </Step>
+
+  <Step title="pay retries with the payment header">
+    `pay` re-runs the original command with the payment header injected using `-H`. For example, for an MPP payment:
+
+    ```
+    Authorization: MPP <signed-credential>
+    ```
+
+    For x402 v2:
+
+    ```
+    PAYMENT-SIGNATURE: <signed-payload>
+    ```
+  </Step>
+
+  <Step title="Response returned to you">
+    The server verifies the payment on-chain and returns the paid response. `pay` forwards the body and exit code to you exactly as if you had run the original command without any 402 interruption.
+  </Step>
+</Steps>
+
+## RunOutcome variants
+
+After executing the wrapped command, `pay` classifies the server's response as one of the following `RunOutcome` variants defined in `crates/core/src/client/runner.rs`:
+
+<AccordionGroup>
+  <Accordion title="MppChallenge">
+    The server returned a `402` with a valid MPP charge challenge in the `WWW-Authenticate` header. Contains the primary `challenge`, any `alternatives` the server offered (e.g. different networks or currencies), and the `resource_url`.
+
+    When `auto_pay` is enabled, `pay` immediately calls `pay_mpp_and_retry`. Otherwise it prints the challenge details and exits.
+  </Accordion>
+
+  <Accordion title="SessionChallenge">
+    The server returned a `402` MPP challenge with `intent="session"`, requesting a stateful streaming session rather than a one-off charge. `pay` opens either a push session (on-chain Fiber channel) or a pull session (delegation transactions), depending on which modes the server advertises.
+  </Accordion>
+
+  <Accordion title="X402Challenge">
+    The server returned a `402` with an x402 payment challenge. Contains the parsed `PaymentRequirements` (amount, currency, recipient, description, cluster) and the `resource_url`.
+  </Accordion>
+
+  <Accordion title="X402SignInChallenge">
+    The server returned a `402` with a `SIGN-IN-WITH-X` header for wallet-based authentication only (no monetary payment). `pay` signs a SIWX message and retries with the resulting header.
+  </Accordion>
+
+  <Accordion title="UnknownPaymentRequired">
+    The server returned `402` but the headers did not contain any recognized payment protocol. `pay` surfaces the raw headers and exits with a message indicating no supported protocol was detected.
+  </Accordion>
+
+  <Accordion title="PaymentRejected">
+    The server returned `402` with a `verification_failed` body — the previously submitted payment was rejected. Common reasons include wrong network, expired blockhash, or a double-spend attempt. The `retryable` field indicates whether re-running the command is likely to succeed.
+  </Accordion>
+
+  <Accordion title="Completed">
+    The command completed with any status code other than `402`. The `exit_code` is propagated to the caller. The `body` field is only populated by the built-in `fetch` subcommand; `curl`/`wget` write their body directly to stdout.
+  </Accordion>
+</AccordionGroup>
+
+## Auto-pay and when it activates
+
+By default, when `pay` encounters a `402`, it prints the challenge details and exits — letting you decide whether to pay. Several modes bypass this and enable **auto-pay**, where `pay` signs and retries immediately:
+
+```rust
+// From crates/cli/src/main.rs
+let auto_pay = opts.yolo || sandbox_mode || is_agent || is_http_tool || config.auto_pay;
+```
+
+<CardGroup cols={2}>
+  <Card title="--yolo flag" icon="bolt">
+    Explicitly opts into auto-pay for any command. Useful when running `pay` from scripts where you trust all charged endpoints.
+  </Card>
+  <Card title="--sandbox mode" icon="flask">
+    Activates auto-pay and routes all traffic to the hosted Surfpool sandbox (`https://402.surfnet.dev:8899`). Ephemeral wallets are generated and funded on first use — no real funds involved.
+  </Card>
+  <Card title="NO_DNA environment variable" icon="robot">
+    When the `NO_DNA` env var is set and non-empty (the [NO_DNA standard](https://no-dna.org)), `pay` treats the caller as an AI agent and enables auto-pay automatically. Output is also switched to JSON.
+  </Card>
+  <Card title="HTTP tool subcommands" icon="terminal">
+    Commands like `pay curl`, `pay wget`, `pay http`, and `pay fetch` always enable auto-pay. For these tools, the biometric/keystore prompt at signing time is the approval gate.
+  </Card>
+</CardGroup>
+
+<Tip>
+  When running under an AI agent (Claude, Codex, etc.), launch with `pay --sandbox claude` or `pay --sandbox codex`. The `--sandbox` flag ensures the agent uses an ephemeral, auto-funded wallet on localnet and never touches your mainnet funds.
+</Tip>
+
+## Sandbox mode and Surfpool
+
+When `--sandbox` is active, `pay` overrides the network to `localnet` and points the RPC client at the hosted Surfpool instance (`https://402.surfnet.dev:8899`). Ephemeral wallets are generated as Ed25519 keypairs and stored inline in `accounts.yml` — no keystore backend required. Surfpool auto-funds them with stablecoins on first use via the `surfnet_setTokenAccount` cheatcode.
+
+```bash
+# Sandbox mode — ephemeral wallet generated and funded on first use
+pay --sandbox curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+```
+
+<Note>
+  Ephemeral wallets created in sandbox mode are persisted to `~/.config/pay/accounts.yml` and reused on subsequent runs. You can inspect them with `pay account list`.
+</Note>

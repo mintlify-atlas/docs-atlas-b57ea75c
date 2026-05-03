@@ -1,0 +1,564 @@
+---
+title: '@solana/pay TypeScript SDK reference'
+description: 'API reference for @solana/pay v1.0.0-beta.13 — encodeURL, parseURL, createTransfer, validateTransfer, findReference, watchReference, createQR, client factories.'
+---
+
+`@solana/pay` is a JavaScript library for facilitating commerce on Solana. It provides URL encoding and parsing, QR code generation, transfer instruction building, on-chain transaction lookup, and high-level merchant and wallet clients. Version 1.0 is built on `@solana/kit` v6. If you are migrating from v0.2 (which used `@solana/web3.js`), see the [migration notes](#migrating-from-v02) below.
+
+## Installation
+
+```bash
+npm install @solana/pay @solana/kit
+```
+
+### Peer dependencies
+
+The following packages are required at runtime. Install the ones that match the features you use.
+
+| Package | Version | Required for |
+|---|---|---|
+| `@solana/kit` | `^6.5.0` | All functionality |
+| `@solana/keys` | `^6.5.0` | All functionality |
+| `@solana-program/system` | `^0.12.0` | `createTransfer` (SOL transfers) |
+| `@solana-program/token` | `^0.12.0` | `createTransfer` / `validateTransfer` (SPL tokens) |
+| `@solana-program/token-2022` | `^0.9.0` | Token-2022 support |
+| `@solana-program/memo` | `^0.11.0` | Memo instructions |
+| `@solana/kit-plugin-instruction-plan` | `^0.8.0` | `createWalletClient` |
+| `@solana/kit-plugin-payer` | `^0.8.0` | `createWalletClient` |
+| `@solana/kit-plugin-rpc` | `^0.8.0` | Client factories |
+| `@solana/rpc-subscriptions-api` | `^6.5.0` | `watchReference` |
+| `@solana/rpc-subscriptions-spec` | `^6.5.0` | `watchReference` |
+
+<Note>
+  Node.js 20 or later is required for Ed25519 `crypto.subtle` support.
+</Note>
+
+---
+
+## Client factories
+
+The recommended way to use `@solana/pay` is through the client factories. They compose the necessary `@solana/kit` plugins for you.
+
+### `createMerchantClient`
+
+Creates a merchant-side client. No signer is required — merchants only encode URLs, generate QR codes, and read from the network.
+
+```typescript
+import { createMerchantClient } from '@solana/pay';
+
+const merchant = createMerchantClient({
+  rpcUrl: 'https://api.mainnet-beta.solana.com',
+});
+
+// All merchant methods live under client.pay
+const url = merchant.pay.encodeURL({ recipient, amount: 1.5 });
+const found = await merchant.pay.findReference(reference);
+await merchant.pay.validateTransfer(found.signature, { recipient, amount: 1.5 });
+```
+
+<ParamField path="config.rpcUrl" type="string" required>
+  Solana RPC URL.
+</ParamField>
+
+<ParamField path="config.rpcSubscriptionsConfig" type="object">
+  Optional RPC subscriptions config (e.g. custom WebSocket URL for localhost). Used by `watchReference`.
+</ParamField>
+
+### `createWalletClient`
+
+Creates a wallet-side client with RPC, payer, transaction planner/executor, and the wallet plugin.
+
+```typescript
+import { createWalletClient } from '@solana/pay';
+
+const wallet = createWalletClient({
+  rpcUrl: 'https://api.mainnet-beta.solana.com',
+  payer: myWalletSigner,
+});
+
+const parsed = wallet.pay.parseURL(url);
+const instructions = await wallet.pay.createTransfer({
+  recipient: parsed.recipient,
+  amount: parsed.amount,
+});
+await wallet.sendTransaction(instructions);
+```
+
+<ParamField path="config.rpcUrl" type="string" required>
+  Solana RPC URL.
+</ParamField>
+
+<ParamField path="config.payer" type="TransactionSigner" required>
+  Wallet signer used as the default sender and fee payer.
+</ParamField>
+
+<ParamField path="config.rpcSubscriptionsConfig" type="object">
+  Optional RPC subscriptions config.
+</ParamField>
+
+### `createSolanaPayClient`
+
+Creates a combined client with all merchant and wallet methods on one object.
+
+```typescript
+import { createSolanaPayClient } from '@solana/pay';
+
+const client = createSolanaPayClient({
+  rpcUrl: 'https://api.mainnet-beta.solana.com',
+  payer: myWalletSigner,
+});
+
+const url = client.pay.encodeURL({ recipient, amount: 1 });
+const instructions = await client.pay.createTransfer({ recipient, amount: 1 });
+await client.sendTransaction(instructions);
+```
+
+---
+
+## URL encoding and parsing
+
+### `encodeURL`
+
+Encodes a Solana Pay transfer request or transaction request URL.
+
+```typescript
+function encodeURL(
+  fields: TransferRequestURLFields | TransactionRequestURLFields
+): URL
+```
+
+<ParamField path="fields.recipient" type="Address" required>
+  Recipient wallet address (base58 `Address`). Required for transfer requests.
+</ParamField>
+
+<ParamField path="fields.amount" type="number">
+  Amount to transfer in human-readable units (e.g. `1.5` SOL or `1.5` USDC). Optional — when omitted the wallet determines the amount.
+</ParamField>
+
+<ParamField path="fields.splToken" type="Address">
+  SPL token mint address. When omitted the transfer uses native SOL.
+</ParamField>
+
+<ParamField path="fields.reference" type="Address | Address[]">
+  One or more reference addresses. Added as read-only accounts on the transfer instruction so you can query them with `findReference` or `watchReference`.
+</ParamField>
+
+<ParamField path="fields.label" type="string">
+  Human-readable label for the payment request shown in wallet UIs.
+</ParamField>
+
+<ParamField path="fields.message" type="string">
+  Human-readable description shown in wallet UIs.
+</ParamField>
+
+<ParamField path="fields.memo" type="string">
+  Memo written into the transaction via the SPL Memo program.
+</ParamField>
+
+<ParamField path="fields.link" type="URL">
+  For transaction requests only. HTTPS URL of the transaction request endpoint. Mutually exclusive with `recipient`.
+</ParamField>
+
+```typescript
+import { address } from '@solana/kit';
+import { encodeURL } from '@solana/pay';
+
+// Transfer request
+const url = encodeURL({
+  recipient: address('CNR1b172rotbSG6kCpfR76KB2ios2y7X4p8yEEc7pjLu'),
+  amount: 1.5,
+  reference: address('ReF111111111111111111111111111111111111111'),
+  label: 'My Store',
+  message: 'Order #1234',
+  memo: 'order-1234',
+});
+// → solana:CNR1b172...?amount=1.5&reference=ReF1...&label=My+Store&...
+
+// Transaction request
+const txUrl = encodeURL({
+  link: new URL('https://api.example.com/pay'),
+  label: 'My Store',
+});
+```
+
+### `parseURL`
+
+Parses a `solana:` URL into its fields. Throws `ParseURLError` if the URL is invalid.
+
+```typescript
+function parseURL(
+  url: URL | string
+): TransactionRequestURL | TransferRequestURL
+```
+
+The return type is a union. Check for `recipient` to distinguish a transfer request from a transaction request (which has a `link` field).
+
+```typescript
+import { parseURL } from '@solana/pay';
+
+const parsed = parseURL('solana:CNR1b172...?amount=1.5');
+
+if ('recipient' in parsed) {
+  // TransferRequestURL
+  console.log(parsed.recipient);  // Address
+  console.log(parsed.amount);     // number | undefined
+  console.log(parsed.splToken);   // Address | undefined
+  console.log(parsed.reference);  // Address[] | undefined
+  console.log(parsed.memo);       // string | undefined
+} else {
+  // TransactionRequestURL
+  console.log(parsed.link);       // URL
+}
+```
+
+<Warning>
+  `parseURL` throws `ParseURLError` for invalid URLs. Common reasons: protocol is not `solana:`, URL length exceeds 2048 characters, recipient address is not a valid base58 pubkey, or `link` uses a non-HTTPS URL.
+</Warning>
+
+---
+
+## QR codes
+
+### `createQR`
+
+Creates a styled QR code from a Solana Pay URL using `@solana/qr-code-styling`.
+
+```typescript
+function createQR(
+  url: URL | string,
+  size?: number,     // default: 512
+  background?: string, // default: 'white'
+  color?: string,    // default: 'black'
+): QRCodeStyling
+```
+
+The returned object supports `.append(element)` for DOM usage and `._svg` for server-side rendering.
+
+```typescript
+import { encodeURL, createQR } from '@solana/pay';
+
+const url = encodeURL({ recipient, amount: 1.5 });
+const qr = createQR(url, 512, 'white', 'black');
+
+// Append to DOM
+qr.append(document.getElementById('qr-container'));
+```
+
+<Tip>
+  Use a light background and a dark foreground for maximum device compatibility. The QR code uses `ErrorCorrectionLevel: Q` and `mode: Byte`.
+</Tip>
+
+---
+
+## Transfers
+
+### `createTransfer`
+
+Creates the `Instruction[]` needed for a Solana Pay transfer. Pass these instructions to your transaction builder.
+
+```typescript
+async function createTransfer(
+  rpc: Rpc<GetAccountInfoApi & GetMultipleAccountsApi>,
+  sender: TransactionSigner,
+  fields: TransferFields,
+): Promise<Instruction[]>
+```
+
+<ParamField path="fields.recipient" type="Address" required>
+  Recipient wallet address.
+</ParamField>
+
+<ParamField path="fields.amount" type="number" required>
+  Human-readable amount to transfer.
+</ParamField>
+
+<ParamField path="fields.splToken" type="Address">
+  SPL token mint. When omitted, native SOL is transferred.
+</ParamField>
+
+<ParamField path="fields.reference" type="Address | Address[]">
+  Reference addresses added as read-only accounts for later lookup.
+</ParamField>
+
+<ParamField path="fields.memo" type="string">
+  Memo string. When set, a memo instruction is prepended before the transfer instruction.
+</ParamField>
+
+```typescript
+import { createTransfer } from '@solana/pay';
+
+const instructions = await createTransfer(rpc, senderSigner, {
+  recipient: address('CNR1b172...'),
+  amount: 1.5,
+  splToken: address('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'), // USDC
+  reference: address('ReF111...'),
+});
+```
+
+Throws `CreateTransferError` for invalid states: sender not found, insufficient funds, mint not initialized, recipient ATA frozen, amount precision exceeds token decimals, etc.
+
+### `validateTransfer`
+
+Checks that a confirmed transaction contains a valid Solana Pay transfer matching the expected fields. Throws `ValidateTransferError` if validation fails.
+
+```typescript
+async function validateTransfer(
+  rpc: Rpc<GetTransactionApi>,
+  signature: Signature,
+  fields: TransferFields,
+  options?: { commitment?: Finality },
+): Promise<GetTransactionReturnType>
+```
+
+Validation checks: recipient matches, amount transferred is at least the expected amount, reference accounts are present, memo matches (if provided), and the transaction did not fail on-chain.
+
+```typescript
+import { validateTransfer } from '@solana/pay';
+
+await validateTransfer(rpc, signature, {
+  recipient,
+  amount: 1.5,
+  splToken: usdcMint,
+  reference,
+});
+```
+
+---
+
+## Reference lookup
+
+### `findReference`
+
+Finds the oldest confirmed transaction signature referencing a given address. Throws `FindReferenceError` if no matching signature is found.
+
+```typescript
+async function findReference(
+  rpc: Rpc<GetSignaturesForAddressApi>,
+  reference: Reference,
+  options?: FindReferenceOptions,
+): Promise<ConfirmedSignatureInfo>
+```
+
+<ParamField path="options.commitment" type="string">
+  Commitment level: `confirmed` or `finalized`. Defaults to the RPC default.
+</ParamField>
+
+<ParamField path="options.limit" type="number">
+  Maximum number of signatures to fetch per page. Defaults to 1000.
+</ParamField>
+
+<ParamField path="options.before" type="Signature">
+  Start searching backwards from this signature.
+</ParamField>
+
+<ParamField path="options.until" type="Signature">
+  Stop searching at this signature.
+</ParamField>
+
+The return value `ConfirmedSignatureInfo` has:
+
+<ResponseField name="signature" type="Signature">
+  Transaction signature.
+</ResponseField>
+
+<ResponseField name="slot" type="bigint | number">
+  Slot in which the transaction was confirmed.
+</ResponseField>
+
+<ResponseField name="err" type="unknown | null">
+  Transaction error, or `null` for success.
+</ResponseField>
+
+<ResponseField name="memo" type="string | null">
+  On-chain memo, if any.
+</ResponseField>
+
+<ResponseField name="blockTime" type="bigint | number | null">
+  Unix timestamp.
+</ResponseField>
+
+### `watchReference`
+
+Watches for a transaction referencing a given address using a WebSocket subscription. Unlike `findReference` (which polls via HTTP), this function subscribes to `logsNotifications` and resolves as soon as a matching transaction lands.
+
+```typescript
+async function watchReference(
+  rpcSubscriptions: RpcSubscriptions<LogsNotificationsApi>,
+  reference: Reference,
+  options?: WatchReferenceOptions,
+): Promise<WatchReferenceResult>
+```
+
+<ParamField path="options.commitment" type="string" default="confirmed">
+  Commitment level for the subscription.
+</ParamField>
+
+<ParamField path="options.abortSignal" type="AbortSignal">
+  Pass an `AbortSignal` to cancel the subscription. When the signal fires, `watchReference` throws `FindReferenceError('aborted')`.
+</ParamField>
+
+```typescript
+import { watchReference } from '@solana/pay';
+
+const controller = new AbortController();
+
+const result = await watchReference(rpcSubscriptions, reference, {
+  commitment: 'confirmed',
+  abortSignal: controller.signal,
+});
+
+console.log(result.signature); // Signature
+console.log(result.err);       // null on success
+```
+
+---
+
+## Plugins
+
+The plugin functions let you compose `@solana/pay` methods onto any `@solana/kit` client.
+
+### `solanaPayMerchant()`
+
+Adds the `pay` namespace with merchant-side methods to a client that has `rpc` and `rpcSubscriptions`.
+
+```typescript
+import { createEmptyClient } from '@solana/kit';
+import { rpc } from '@solana/kit-plugin-rpc';
+import { solanaPayMerchant } from '@solana/pay';
+
+const client = createEmptyClient()
+  .use(rpc('https://api.mainnet-beta.solana.com'))
+  .use(solanaPayMerchant());
+
+// Adds: client.pay.encodeURL, createQR, createQROptions,
+//       findReference, watchReference, validateTransfer, buildTransaction
+```
+
+### `solanaPayWallet()`
+
+Adds the `pay` namespace with wallet-side methods to a client that has `rpc` and optionally `payer`.
+
+```typescript
+import { solanaPayWallet } from '@solana/pay';
+
+const client = createEmptyClient()
+  .use(rpc('https://api.mainnet-beta.solana.com'))
+  .use(payer(myWalletSigner))
+  .use(solanaPayWallet());
+
+// Adds: client.pay.parseURL, createTransfer, fetchTransaction
+```
+
+---
+
+## Common flows
+
+### Merchant: encode URL → show QR → confirm payment
+
+```typescript
+import { address, generateKeyPairSigner } from '@solana/kit';
+import { createMerchantClient } from '@solana/pay';
+
+const merchant = createMerchantClient({
+  rpcUrl: 'https://api.mainnet-beta.solana.com',
+});
+
+// 1. Generate a unique reference per order
+const referenceSigner = await generateKeyPairSigner();
+const reference = referenceSigner.address;
+
+// 2. Encode the payment URL and show a QR code
+const url = merchant.pay.encodeURL({
+  recipient: address('CNR1b172rotbSG6kCpfR76KB2ios2y7X4p8yEEc7pjLu'),
+  amount: 1.5,
+  splToken: address('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'), // USDC
+  reference,
+  label: 'My Store',
+  message: 'Order #1234',
+});
+
+const qr = merchant.pay.createQR(url, 512);
+qr.append(document.getElementById('qr-container'));
+
+// 3. Poll for payment confirmation
+const found = await merchant.pay.findReference(reference, { commitment: 'confirmed' });
+
+// 4. Validate the transaction
+await merchant.pay.validateTransfer(found.signature, {
+  recipient: address('CNR1b172...'),
+  amount: 1.5,
+  splToken: address('EPjFWdd5...'),
+  reference,
+});
+
+console.log('Payment confirmed:', found.signature);
+```
+
+### Wallet: parse URL → create transfer → submit
+
+```typescript
+import { createWalletClient } from '@solana/pay';
+
+const wallet = createWalletClient({
+  rpcUrl: 'https://api.mainnet-beta.solana.com',
+  payer: myWalletSigner,
+});
+
+// 1. Parse the Solana Pay URL (e.g. scanned from QR)
+const parsed = wallet.pay.parseURL(scannedUrl);
+
+if ('recipient' in parsed) {
+  // 2. Create transfer instructions
+  const instructions = await wallet.pay.createTransfer({
+    recipient: parsed.recipient,
+    amount: parsed.amount ?? 0,
+    splToken: parsed.splToken,
+    reference: parsed.reference,
+    memo: parsed.memo,
+  });
+
+  // 3. Send the transaction
+  await wallet.sendTransaction(instructions);
+}
+```
+
+---
+
+## Core types
+
+```typescript
+type Recipient = Address;     // base58 wallet address
+type Amount    = number;      // human-readable (e.g. 1.5 USDC)
+type SPLToken  = Address;     // SPL token mint address
+type Reference = Address;     // lookup key for on-chain discovery
+type References = Reference | Reference[];
+type Label     = string;
+type Message   = string;
+type Memo      = string;
+type Link      = URL;
+type Finality  = 'confirmed' | 'finalized';
+
+interface TransferFields {
+  recipient:  Recipient;
+  amount:     Amount;
+  splToken?:  SPLToken;
+  reference?: References;
+  memo?:      Memo;
+}
+```
+
+---
+
+## Migrating from v0.2
+
+v1.0 replaces `@solana/web3.js` primitives with `@solana/kit` equivalents.
+
+| v0.2 (`@solana/web3.js`) | v1.0 (`@solana/kit`) |
+|---|---|
+| `PublicKey` | `Address` (branded string — use `address()` to create, `===` to compare) |
+| `Connection` | `Rpc` from `@solana/kit` |
+| `BigNumber` from `bignumber.js` | Plain JS `number` for human-readable amounts |
+| `createTransfer()` returns `Transaction` | Returns `Instruction[]` — compose with `pipe()` + `createTransactionMessage()` |
+| `sender: PublicKey` | `sender: TransactionSigner` |
+| `@solana/spl-token` | `@solana-program/token` |
+| `Buffer` | `Uint8Array` / `TextEncoder` |

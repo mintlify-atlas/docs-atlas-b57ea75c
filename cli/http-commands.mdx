@@ -1,0 +1,200 @@
+---
+title: "HTTP payment commands — curl, wget, http, fetch"
+description: "pay curl, wget, http, and fetch wrap HTTP tools to handle 402 Payment Required automatically. pay claude and pay codex inject pay into AI agents."
+---
+
+`pay` wraps common HTTP tools and AI coding agents so they handle 402 Payment Required responses automatically. When a request returns a 402 challenge, `pay` resolves the wallet, signs the payment credential, and retries the request — all transparently.
+
+HTTP tool commands (`curl`, `wget`, `http`, `fetch`) always auto-pay. The approval gate is Touch ID / biometrics at the OS keystore level, not an interactive TUI prompt. All skills catalog validation runs before any payment is signed.
+
+## curl
+
+Wraps the system `curl` binary. Every flag and argument you would pass to `curl` is forwarded unchanged. `pay` intercepts the response stream and handles any 402 challenge before returning the final response body to stdout.
+
+```bash
+pay curl <curl-args>
+```
+
+<ParamField path="args" type="string[]" required>
+  Arguments forwarded verbatim to the `curl` binary. Supports all curl flags including `-H`, `-d`, `-X`, `-o`, `--retry`, and so on.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Basic GET request
+pay curl https://api.example.com/paid-endpoint
+
+# Sandbox mode — ephemeral wallet, no real USDC
+pay --sandbox curl https://api.example.com/paid-endpoint
+
+# POST with JSON body
+pay curl -X POST -H "Content-Type: application/json" \
+  -d '{"query":"hello"}' https://api.example.com/generate
+
+# Use a specific named account
+pay --account alice curl https://api.example.com/paid-endpoint
+```
+
+## wget
+
+Wraps the system `wget` binary. All wget flags and arguments are forwarded. 402 handling works identically to the curl wrapper.
+
+```bash
+pay wget <wget-args>
+```
+
+<ParamField path="args" type="string[]" required>
+  Arguments forwarded verbatim to the `wget` binary.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Download a paid resource
+pay wget https://api.example.com/paid-dataset -O result.json
+
+# Sandbox mode
+pay --sandbox wget https://api.example.com/paid-endpoint
+```
+
+## http (HTTPie)
+
+Wraps the `http` binary from [HTTPie](https://httpie.io). All HTTPie request-item syntax (`Header:Value`, `field=value`, `field:=raw`) is forwarded. `pay` intercepts 402 responses and retries with the payment credential.
+
+```bash
+pay http <httpie-args>
+```
+
+<ParamField path="args" type="string[]" required>
+  Arguments forwarded verbatim to the `http` (HTTPie) binary.
+</ParamField>
+
+**Examples:**
+
+```bash
+# HTTPie GET
+pay http https://api.example.com/paid-endpoint
+
+# HTTPie POST with JSON field
+pay http POST https://api.example.com/generate prompt="hello world"
+```
+
+<Note>
+  Skills catalog validation is not yet implemented for HTTPie's request-item syntax. For catalog-validated requests, use `pay fetch` or `pay curl`.
+</Note>
+
+## fetch
+
+The `fetch` command is a built-in HTTP client that requires no external tool. It is the preferred command when you want a self-contained invocation without depending on curl or wget being installed.
+
+```bash
+pay fetch <url> [--header "Key: Value"]...
+```
+
+<ParamField path="url" type="string" required>
+  The URL to fetch. Prints the response body to stdout.
+</ParamField>
+
+<ParamField path="--header" type="string" optional>
+  Shorthand: `-H`
+
+  Extra request headers in `"Key: Value"` format. Can be repeated for multiple headers.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Simple fetch
+pay fetch https://api.example.com/paid-endpoint
+
+# With custom headers
+pay fetch https://api.example.com/paid-endpoint \
+  -H "Accept: application/json" \
+  -H "X-Request-Id: abc123"
+
+# Sandbox mode
+pay --sandbox fetch https://api.example.com/paid-endpoint
+```
+
+## AI agent wrappers
+
+### pay claude
+
+Launches Claude Code with the pay MCP server injected automatically. Claude can then call `mcp__pay__curl`, `mcp__pay__search_catalog`, and other pay tools to discover and pay for APIs on your behalf.
+
+```bash
+pay claude [claude-args]
+```
+
+<ParamField path="args" type="string[]" optional>
+  Arguments forwarded to the `claude` binary. Typically a prompt string.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Claude with pay tools available
+pay claude
+
+# Pass a starting prompt
+pay claude "find a geocoding API and look up the coordinates of San Francisco"
+
+# Sandbox mode — Claude uses ephemeral wallet
+pay --sandbox claude "test a weather API"
+
+# Named account
+pay --account work claude "build me a data pipeline"
+```
+
+### pay codex
+
+Launches OpenAI Codex with the pay MCP server injected. Codex runs with `--full-auto` and the enabled tools list: `curl`, `search_catalog`, `list_catalog`, `get_catalog_entry`, `get_balance`, `topup`, `create_skill`.
+
+```bash
+pay codex [codex-args]
+```
+
+<ParamField path="args" type="string[]" optional>
+  Arguments forwarded to the `codex` binary.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Codex with pay tools
+pay codex
+
+# Sandbox mode
+pay --sandbox codex "find a sentiment analysis API and test it"
+```
+
+<Info>
+  Both `pay claude` and `pay codex` inject the pay system prompt (instructions) automatically, so the agent knows how to use the pay tools without any additional configuration.
+</Info>
+
+## Payment flow
+
+When any HTTP command receives a 402 response, `pay` follows this flow:
+
+<Steps>
+  <Step title="Detect protocol">
+    `pay` parses the 402 response headers to identify the payment protocol: MPP, MPP session, x402, or x402 Sign-In.
+  </Step>
+  <Step title="Validate against skills catalog">
+    Before signing any payment, `pay` checks the request against the local skills catalog. This prevents signing payments to endpoints not listed in a trusted provider definition.
+  </Step>
+  <Step title="Resolve wallet">
+    `pay` selects the appropriate wallet based on the challenge's advertised network and any `--account` or network override flags.
+  </Step>
+  <Step title="Sign and retry">
+    `pay` builds the payment credential, authenticates via the OS keystore (Touch ID on macOS, GNOME Keyring on Linux, Windows Hello on Windows), signs the credential, and retries the original request with the `Authorization` header attached.
+  </Step>
+  <Step title="Return response">
+    The final response body is written to stdout and `pay` exits with the server's exit code.
+  </Step>
+</Steps>
+
+<Warning>
+  If the server returns 402 again after a valid payment, `pay` exits with code 1 and prints an error. This typically means the payment was rejected by the verifier — check your wallet balance with `pay whoami` or `pay account list`.
+</Warning>

@@ -1,0 +1,408 @@
+---
+title: 'Provider YAML spec reference for pay server'
+description: 'Complete reference for the provider YAML spec used by pay server start — routing, operator, endpoints, metering tiers, splits, session, and env fields.'
+---
+
+The provider YAML spec is the configuration file you pass to `pay server start`. It tells the gateway which endpoints to expose, how to price them, where to route paid requests, and how to handle payment splits and session channels. Generate a starter file with `pay server scaffold`.
+
+## Top-level fields
+
+<ParamField path="name" type="string" required>
+  Identifier for this API. Must match the filename (without `.yml`) when submitting to a registry.
+</ParamField>
+
+<ParamField path="subdomain" type="string" required>
+  Subdomain used to identify this API in the registry: `{subdomain}.agents.solana.com`.
+</ParamField>
+
+<ParamField path="title" type="string" required>
+  Human-readable title displayed in the Payment Debugger and catalog.
+</ParamField>
+
+<ParamField path="description" type="string" required>
+  One-sentence description (64–255 chars) that powers registry search.
+</ParamField>
+
+<ParamField path="category" type="string" required>
+  API category. One of: `ai_ml`, `search`, `maps`, `data`, `compute`, `productivity`.
+</ParamField>
+
+<ParamField path="version" type="string" required>
+  API version string, e.g. `v1`.
+</ParamField>
+
+<ParamField path="forward_url" type="string">
+  Upstream base URL. Equivalent to setting `routing.type: proxy` with `routing.url`.
+</ParamField>
+
+<ParamField path="accounting" type="string" default="pooled">
+  How volume tier counters are scoped. `pooled` means all callers share one counter; `per_agent` gives each wallet address its own counter.
+</ParamField>
+
+<ParamField path="routing" type="object" required>
+  How paid requests are handled. See [Routing config](#routing-config).
+</ParamField>
+
+<ParamField path="operator" type="object">
+  Operator configuration for signing and payment settlement. See [Operator config](#operator-config).
+</ParamField>
+
+<ParamField path="recipients" type="object">
+  Named recipient aliases used in split rules. Keys are alias names; values are objects with `account` and optional `label` fields. The `account` field accepts a literal base58 pubkey or a `${ENV_VAR}` reference resolved from request query parameters at runtime.
+</ParamField>
+
+<ParamField path="endpoints" type="array" required>
+  List of endpoint definitions. See [Endpoint config](#endpoint-config).
+</ParamField>
+
+<ParamField path="session" type="object">
+  Session channel parameters for MPP voucher-based payments. See [Session config](#session-config).
+</ParamField>
+
+<ParamField path="env" type="object">
+  Key-value map of environment variables injected when the spec is loaded. Values may be literal strings or `${VAR}` references that pass through from the runtime environment.
+</ParamField>
+
+---
+
+## Routing config
+
+The `routing` field controls what happens after payment is verified.
+
+<ParamField path="routing.type" type="string" required>
+  `proxy` to forward requests to an upstream API, or `respond` to return 200 with the payment signature and no upstream call.
+</ParamField>
+
+<ParamField path="routing.url" type="string">
+  Required when `type: proxy`. The upstream base URL (e.g. `https://generativelanguage.googleapis.com/`).
+</ParamField>
+
+<ParamField path="routing.auth" type="object">
+  How the proxy injects upstream API credentials. All secret values are resolved from environment variables. Supported methods: `query_param`, `header`, `hmac`, `access_token`, `oauth2`.
+</ParamField>
+
+<ParamField path="routing.path_rewrites" type="array">
+  Optional list of path rewrite rules. Each rule has a `prefix` template (e.g. `v3/projects/{projectId}`) and an `env` var whose value replaces the placeholder.
+</ParamField>
+
+```yaml
+# Proxy — forward to an upstream API
+routing:
+  type: proxy
+  url: https://generativelanguage.googleapis.com/
+  auth:
+    method: query_param
+    key: "key"
+    value_from_env: GOOGLE_API_KEY
+
+# Respond — return 200 with the payment signature (no upstream)
+routing:
+  type: respond
+```
+
+---
+
+## Operator config
+
+The `operator` section controls how the gateway handles payment settlement, which currencies to accept, and how transactions are signed.
+
+<ParamField path="operator.network" type="string">
+  Solana network: `mainnet`, `devnet`, or `localnet`.
+</ParamField>
+
+<ParamField path="operator.rpc_url" type="string">
+  Solana RPC URL. Overrides the `--rpc-url` CLI flag.
+</ParamField>
+
+<ParamField path="operator.recipient" type="string">
+  Primary payment recipient wallet address (base58). Overrides the `--recipient` CLI flag.
+</ParamField>
+
+<ParamField path="operator.currencies" type="object">
+  Payment currencies grouped by unit. Example: `{ usd: [USDC, USDT, CASH] }`. When present, charge endpoints advertise one challenge per listed currency.
+</ParamField>
+
+<ParamField path="operator.fee_payer" type="boolean" default="false">
+  Whether the operator sponsors transaction fees. When `true`, a `signer` must be configured (or the server started with `--sandbox`).
+</ParamField>
+
+<ParamField path="operator.signer" type="object">
+  Signing backend used when `fee_payer: true`. See [Signer config](#signer-config).
+</ParamField>
+
+### Signer config
+
+<ParamField path="operator.signer.backend" type="string" required>
+  One of: `gcp-kms`, `account`, `file`.
+</ParamField>
+
+<Tabs>
+  <Tab title="GCP KMS">
+    ```yaml
+    operator:
+      fee_payer: true
+      signer:
+        backend: gcp-kms
+        key_name: "projects/my-proj/locations/global/keyRings/pay/cryptoKeys/fee-payer/cryptoKeyVersions/1"
+        pubkey: "FeePayer1111111111111111111111111111111111111"
+    ```
+  </Tab>
+  <Tab title="Named account">
+    ```yaml
+    operator:
+      fee_payer: true
+      signer:
+        backend: account
+        name: fee-payer
+    ```
+  </Tab>
+  <Tab title="Keypair file">
+    ```yaml
+    operator:
+      fee_payer: true
+      signer:
+        backend: file
+        path: ~/.config/solana/id.json
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Endpoint config
+
+Each entry in the `endpoints` array describes one HTTP endpoint.
+
+<ParamField path="endpoints[].method" type="string" required>
+  HTTP method: `GET`, `POST`, `PUT`, `PATCH`, or `DELETE`.
+</ParamField>
+
+<ParamField path="endpoints[].path" type="string" required>
+  URL path (e.g. `v1/generate`).
+</ParamField>
+
+<ParamField path="endpoints[].description" type="string">
+  Human-readable description of what this endpoint does.
+</ParamField>
+
+<ParamField path="endpoints[].resource" type="string">
+  Resource group for organizing endpoints (e.g. `models`, `files`).
+</ParamField>
+
+<ParamField path="endpoints[].routing" type="object">
+  Per-endpoint routing override. When set, takes precedence over the top-level `routing` config for this endpoint.
+</ParamField>
+
+<ParamField path="endpoints[].metering" type="object">
+  Billing configuration. Omit for free endpoints. See [Metering config](#metering-config).
+</ParamField>
+
+---
+
+## Metering config
+
+The `metering` object on an endpoint defines how usage is priced and how the charge is split.
+
+<ParamField path="metering.dimensions" type="array">
+  Direct pricing dimensions. Each dimension has `direction`, `unit`, `scale`, and `tiers`.
+</ParamField>
+
+<ParamField path="metering.variants" type="array">
+  Variant-specific pricing selected by a request parameter (e.g. `model`). Each variant has `param`, `value`, and `dimensions`.
+</ParamField>
+
+<ParamField path="metering.splits" type="array">
+  Payment splits applied to all tiers. Each entry specifies a `recipient` alias plus either a fixed `amount` (USD) or a `percent` of the original total. Overridden at the tier level when `tiers[].splits` is set.
+</ParamField>
+
+### Dimensions
+
+<ParamField path="metering.dimensions[].direction" type="string" required>
+  Billing direction: `input`, `output`, `usage`, or `storage`.
+</ParamField>
+
+<ParamField path="metering.dimensions[].unit" type="string" required>
+  Billing unit: `tokens`, `characters`, `requests`, `minutes`, `hours`, `seconds`, `pages`, `documents`, `invocations`, `bytes`, `GiB`, `TiB`, `vCPU`, `quota_units`, `instances`.
+</ParamField>
+
+<ParamField path="metering.dimensions[].scale" type="number" required>
+  Price is quoted per `scale` units. For example, `scale: 1000000` means the `price_usd` is per 1M units.
+</ParamField>
+
+<ParamField path="metering.dimensions[].tiers" type="array" required>
+  Volume tiers evaluated in order. The first matching tier applies. Each tier has `price_usd` and an optional `up_to` ceiling. Omit `up_to` on the last tier to create an unlimited catch-all tier.
+</ParamField>
+
+### Splits
+
+Each split rule must set exactly one of `amount` or `percent`.
+
+<ParamField path="metering.splits[].recipient" type="string" required>
+  Key in the top-level `recipients` map.
+</ParamField>
+
+<ParamField path="metering.splits[].amount" type="number">
+  Fixed USD amount sent to this recipient.
+</ParamField>
+
+<ParamField path="metering.splits[].percent" type="number">
+  Percentage of the **original total charge** sent to this recipient. Reordering splits does not change payouts — both fixed and percentage splits reference the same original total.
+</ParamField>
+
+<ParamField path="metering.splits[].memo" type="string">
+  Human-readable memo shown in the Payment Debugger and written on-chain.
+</ParamField>
+
+<Warning>
+  The sum of all splits must be strictly less than the total charge. The primary recipient (the operator) must always receive a positive amount. Validation runs at server startup.
+</Warning>
+
+---
+
+## Session config
+
+Session channels allow clients to pre-fund a channel and submit signed vouchers per request instead of a full on-chain transaction each time.
+
+<ParamField path="session.cap_usdc" type="number" required>
+  Default channel cap offered to clients (USDC, human-readable). Clients may request a lower cap; the server will not exceed this value.
+</ParamField>
+
+<ParamField path="session.min_voucher_delta" type="number" default="0">
+  Minimum voucher increment in µUSDC (base units). Prevents spam vouchers smaller than one API call's cost.
+</ParamField>
+
+<ParamField path="session.modes" type="array" default='["push"]'>
+  Session modes accepted by the server. `push` uses a Fiber channel (client-funded); `pull` uses an SPL token delegation (operator fee-pays the approve transaction).
+</ParamField>
+
+<ParamField path="session.batch_open_interval_ms" type="number" default="400">
+  Fiber channel-open batch flush interval in milliseconds.
+</ParamField>
+
+---
+
+## Complete example
+
+The following spec is the bundled Payment Debugger, which demonstrates flat fees, fixed splits, percentage splits, mixed splits, per-tier splits, and a free health-check endpoint.
+
+```yaml
+name: payment-debugger
+subdomain: payment-debugger
+title: "Payment Debugger"
+description: "Demo API showcasing payment splits, tiered pricing, and referral flows."
+category: ai_ml
+version: v1
+routing:
+  type: respond
+operator:
+  currencies:
+    usd: ["USDC", "USDT", "CASH"]
+  network: "localnet"
+  fee_payer: true
+
+# Named recipient aliases — literal addresses or ${ENV_VAR} for runtime resolution
+recipients:
+  vendor:
+    account: "CNR1b172rotbSG6kCpfR76KB2ios2y7X4p8yEEc7pjLu"
+    label: "Vendor"
+  tax_authority:
+    account: "EX8jprpePHt4byKfBJoUJGJQXA3TuDjtnScfQHAzGph5"
+    label: "Tax Authority"
+  payment_processor:
+    account: "DZwGzbZaqqaBsUPLJTvGqhhQjoi6PcTQ42HnZLYm4ici"
+    label: "Payment Processor"
+  affiliate:
+    account: "${AFFILIATE_WALLET}"   # resolved from ?affiliate_wallet= query param
+    label: "Affiliate"
+
+endpoints:
+  # Flat fee, 100% to operator
+  - method: GET
+    path: "api/v1/reports/usage"
+    description: "Usage report — flat fee, no splits."
+    metering:
+      dimensions:
+        - direction: usage
+          unit: requests
+          scale: 1
+          tiers:
+            - price_usd: 0.01
+
+  # Fixed-amount splits
+  - method: POST
+    path: "api/v1/invoices/pay"
+    description: "Pay invoice — fixed splits to vendor + processor."
+    metering:
+      dimensions:
+        - direction: usage
+          unit: requests
+          scale: 1
+          tiers:
+            - price_usd: 100.00
+      splits:
+        - recipient: vendor
+          amount: 85.00
+          memo: "Vendor payout"
+        - recipient: payment_processor
+          amount: 2.90
+          memo: "Processing fee"
+        - recipient: tax_authority
+          amount: 7.00
+          memo: "Withholding tax"
+
+  # Percentage-based revenue share
+  - method: POST
+    path: "api/v1/subscriptions/charge"
+    description: "Subscription charge — percentage-based revenue share."
+    metering:
+      dimensions:
+        - direction: usage
+          unit: requests
+          scale: 1
+          tiers:
+            - price_usd: 49.99
+      splits:
+        - recipient: payment_processor
+          percent: 2.9
+          memo: "Processing fee"
+        - recipient: tax_authority
+          percent: 7
+          memo: "Sales tax"
+
+  # Per-tier splits — different split config per volume tier
+  - method: POST
+    path: "api/v1/compute/run"
+    description: "Compute job — processing fees vary by volume tier."
+    metering:
+      dimensions:
+        - direction: usage
+          unit: requests
+          scale: 1
+          tiers:
+            - up_to: 1000
+              price_usd: 0.10
+              splits:
+                - recipient: payment_processor
+                  percent: 3.5
+                  memo: "Processing (starter)"
+            - up_to: 100000
+              price_usd: 0.05
+              splits:
+                - recipient: payment_processor
+                  percent: 2.5
+                  memo: "Processing (growth)"
+            - price_usd: 0.02
+              splits:
+                - recipient: payment_processor
+                  percent: 1.5
+                  memo: "Processing (enterprise)"
+
+  # Free endpoint — no metering block
+  - method: GET
+    path: "health"
+    description: "Health check — free, no payment required."
+```
+
+<Tip>
+  Run `pay server scaffold` to generate a minimal starter spec at `provider.yml`, then edit it and start the gateway with `pay server start provider.yml`.
+</Tip>

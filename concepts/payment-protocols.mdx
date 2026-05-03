@@ -1,0 +1,238 @@
+---
+title: 'MPP and x402: Solana HTTP payment protocol standards'
+description: 'Deep dive into MPP and x402, the two Solana payment standards pay supports, covering challenge formats, header names, session modes, and stablecoins.'
+---
+
+`pay` implements two live payment standards on Solana: **MPP** (Machine Payments Protocol) and **x402**. Both protocols use the `402 Payment Required` HTTP status code as the trigger, but differ in how they encode the payment challenge, which headers carry the proof, and what session models they support.
+
+## MPP — Machine Payments Protocol
+
+MPP is defined at [paymentauth.org/draft-solana-charge-00.html](https://paymentauth.org/draft-solana-charge-00.html). It encodes payment challenges in the `WWW-Authenticate` HTTP header using a Base64-encoded `ChargeRequest` struct.
+
+### Challenge format
+
+When a server requires payment, it returns a `402` response with one or more `WWW-Authenticate` headers:
+
+```http
+HTTP/1.1 402 Payment Required
+WWW-Authenticate: MPP realm="api", challenge="<base64-encoded ChargeRequest>"
+```
+
+The decoded `ChargeRequest` contains:
+
+| Field | Description |
+|---|---|
+| `amount` | Decimal amount to charge (e.g. `"1.00"`) |
+| `currency` | Token symbol (e.g. `"USDC"`, `"SOL"`) |
+| `recipient` | Payee's base58 public key |
+| `description` | Human-readable reason for the charge |
+| `method_details.network` | Target Solana cluster (`"mainnet"`, `"localnet"`, etc.) |
+| `method_details.recentBlockhash` | Optional pre-fetched blockhash embedded by the server |
+
+A server can advertise multiple `WWW-Authenticate` challenges in a single response — for example, offering both a USDC charge on mainnet and a USDC charge on devnet. `pay` collects all of them:
+
+```rust
+// From crates/cli/src/commands/mod.rs
+RunOutcome::MppChallenge {
+    challenge,
+    alternatives,
+    resource_url,
+} => {
+    let mut challenges = Vec::with_capacity(1 + alternatives.len());
+    challenges.push((*challenge).clone());
+    challenges.extend(alternatives);
+    // ...
+}
+```
+
+### Challenge selection by balance
+
+When multiple MPP challenges are available, `pay` uses `mpp::select_challenge_by_balance` to pick the best one:
+
+```rust
+// From crates/cli/src/commands/mod.rs
+let challenge = mpp::select_challenge_by_balance(
+    challenges,
+    &store,
+    ctx.network_override,
+    ctx.account_override,
+)?
+```
+
+This function checks your wallet's on-chain token balance for each challenge's currency and network, and selects the first challenge where your balance is sufficient to cover the charge. If no challenge matches your active network (set by `--sandbox` or `--mainnet`), `pay` returns an error listing the networks the server offered.
+
+### Authorization header
+
+After signing the transaction, `pay` builds the `Authorization` header and retries:
+
+```http
+Authorization: MPP <signed-credential>
+```
+
+### Session payments
+
+MPP also supports `SessionRequest` for streaming or metered API access. Instead of a one-off charge, the server requests a capped session. Sessions come in two modes:
+
+<Tabs>
+  <Tab title="Push mode">
+    The client opens an on-chain Fiber payment channel with a deposit. The server pulls incremental payments as the session progresses. `pay` handles the channel lifecycle, including opening the channel and building the `Authorization` header:
+
+    ```rust
+    // From crates/cli/src/commands/mod.rs
+    let (_handle, header) = pay_core::session::open_session_header(challenge, deposit)?;
+    ```
+  </Tab>
+  <Tab title="Pull mode">
+    The client builds signed delegation transactions upfront and sends them in the `Authorization` header. The server redeems vouchers as it processes requests — no persistent channel required. `pay` prefers pull mode when the server advertises it:
+
+    ```rust
+    // From crates/cli/src/commands/mod.rs
+    let use_pull = req
+        .map(|r| r.modes.contains(&SessionMode::Pull))
+        .unwrap_or(false);
+    ```
+  </Tab>
+</Tabs>
+
+The deposit amount is calculated as `min_voucher_delta * 1000`, clamped between 1 USDC and the session cap advertised in the `SessionRequest`.
+
+## x402 protocol
+
+x402 is defined at [x402.org](https://x402.org). It encodes the payment requirements in the response body as a JSON `PaymentRequiredEnvelope`, using a different set of headers for the payment proof.
+
+### Challenge format
+
+A server returns a `402` response with payment requirements in the body:
+
+```json
+{
+  "x402Version": 2,
+  "accepts": [
+    {
+      "scheme": "exact",
+      "network": "base-sepolia",
+      "maxAmountRequired": "1000000",
+      "resource": "https://api.example.com/endpoint",
+      "description": "Access to premium endpoint",
+      "mimeType": "application/json",
+      "payTo": "0x...",
+      "maxTimeoutSeconds": 300,
+      "asset": "0x...",
+      "extra": {}
+    }
+  ],
+  "error": ""
+}
+```
+
+For Solana-specific x402, the `PaymentRequirements` fields used by `pay` are:
+
+| Field | Description |
+|---|---|
+| `amount` | Amount in the token's base unit |
+| `currency` | Token symbol (e.g. `"USDC"`) |
+| `recipient` | Payee's base58 public key |
+| `description` | Human-readable reason for the charge |
+| `cluster` | Solana cluster (`"solana-mainnet"`, `"solana-devnet"`, etc.) |
+
+### Payment headers
+
+x402 uses different headers depending on the protocol version:
+
+<Tabs>
+  <Tab title="x402 v2">
+    The signed payment is sent in the `PAYMENT-SIGNATURE` header:
+
+    ```http
+    PAYMENT-SIGNATURE: <signed-payload>
+    ```
+
+    The header constant in the codebase:
+
+    ```rust
+    // From crates/core/src/client/x402.rs (re-exported from solana-x402)
+    pub use solana_x402::{X402_V2_PAYMENT_HEADER};
+    // X402_V2_PAYMENT_HEADER = "PAYMENT-SIGNATURE"
+    ```
+  </Tab>
+  <Tab title="x402 v1">
+    Legacy v1 uses the `X-PAYMENT` header:
+
+    ```http
+    X-PAYMENT: <signed-payload>
+    ```
+
+    ```rust
+    // X402_V1_PAYMENT_HEADER = "X-PAYMENT"
+    ```
+  </Tab>
+</Tabs>
+
+### Sign-In-With-X (SIWX)
+
+x402 also supports a wallet-based authentication flow that does not involve a monetary payment. When the server advertises a `SIGN-IN-WITH-X` header, `pay` signs a SIWX message and retries:
+
+```rust
+// From crates/core/src/client/x402.rs (re-exported)
+pub use solana_x402::SIGN_IN_WITH_X_HEADER;
+// SIGN_IN_WITH_X_HEADER = "SIGN-IN-WITH-X"
+```
+
+This produces an `X402SignInChallenge` outcome and is handled separately from the monetary payment flow.
+
+## Supported stablecoins
+
+Both protocols support the major stablecoins deployed on Solana. `pay` routes to the right token program based on the `currency` field in the challenge:
+
+<CardGroup cols={2}>
+  <Card title="USDC" icon="dollar-sign">
+    USD Coin — the most widely supported stablecoin across both MPP and x402 providers.
+  </Card>
+  <Card title="USDT" icon="dollar-sign">
+    Tether USD — supported on Solana mainnet.
+  </Card>
+  <Card title="PYUSD" icon="dollar-sign">
+    PayPal USD — supported on Solana mainnet.
+  </Card>
+  <Card title="CASH" icon="dollar-sign">
+    Cash token — supported on Solana mainnet.
+  </Card>
+</CardGroup>
+
+Native **SOL** is also supported as a payment currency in MPP charge requests.
+
+<Note>
+  Stablecoin support on localnet (sandbox mode) is handled via Surfpool's `surfnet_setTokenAccount` cheatcode, which initializes token accounts with test balances. You do not need real funds to test payment flows locally.
+</Note>
+
+## Protocol comparison
+
+<AccordionGroup>
+  <Accordion title="Challenge transport">
+    **MPP** encodes challenges in `WWW-Authenticate` HTTP headers as Base64 data. Multiple alternatives can be sent by repeating the header.
+
+    **x402** encodes requirements in the `402` response body as JSON. `pay` parses the body alongside any `X-PAYMENT-REQUIRED` or `PAYMENT-REQUIRED` headers.
+  </Accordion>
+
+  <Accordion title="Payment proof header">
+    **MPP** uses the standard `Authorization` header with an `MPP` scheme prefix.
+
+    **x402** uses `PAYMENT-SIGNATURE` (v2) or `X-PAYMENT` (v1) — custom headers outside the standard `Authorization` scheme.
+  </Accordion>
+
+  <Accordion title="Session / streaming payments">
+    **MPP** has a first-class `SessionRequest` type supporting both push (Fiber channel) and pull (delegation transaction) modes with configurable caps and minimum voucher deltas.
+
+    **x402** handles streaming via the standard per-request payment flow; there is no built-in session type in the base x402 spec.
+  </Accordion>
+
+  <Accordion title="Multi-network alternatives">
+    **MPP** supports multiple `WWW-Authenticate` headers in one `402` response, letting servers offer the same resource for payment on different networks or currencies. `pay` selects the best option based on your wallet balance.
+
+    **x402** lists multiple `accepts` entries in the response body JSON. `pay` selects the first entry matching your wallet's network.
+  </Accordion>
+</AccordionGroup>
+
+<Warning>
+  If `pay` detects that your CLI flag (`--sandbox` or `--mainnet`) forces a different network than the one advertised in the challenge, it refuses to sign and surfaces a clear error. This prevents accidental cross-network payment submissions.
+</Warning>

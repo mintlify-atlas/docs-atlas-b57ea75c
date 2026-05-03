@@ -1,0 +1,115 @@
+---
+title: 'Inspecting Payment Flows with the Payment Debugger'
+description: 'Visualize every 402 challenge-response cycle as a real-time sequence diagram using the embedded Payment Debugger — works with the gateway and AI agent sessions.'
+---
+
+`pay` ships with an embedded Payment Debugger (PDB) — a local web UI that captures every 402 challenge-response cycle and renders it as a sequence diagram. You can see exactly which headers were sent, which protocol was used (MPP or x402), and precisely where things went wrong. Everything runs locally: no data leaves your machine.
+
+## Three ways to use the debugger
+
+<Tabs>
+  <Tab title="With the gateway">
+    Add `--debugger` when starting the payment gateway to run the debugger alongside your server:
+
+    ```bash
+    pay server start --debugger spec.yml
+    ```
+
+    The debugger UI is served at `http://127.0.0.1:1402/` (or whatever address you bound to with `--bind`). In sandbox mode the debugger is always enabled:
+
+    ```bash
+    pay --sandbox server start spec.yml
+    ```
+  </Tab>
+  <Tab title="With AI agents">
+    Add `--debugger` when launching Claude Code or Codex to capture all MCP `curl` requests:
+
+    ```bash
+    pay --debugger --sandbox claude
+    pay --debugger --sandbox codex
+    ```
+
+    This starts a forward proxy and the Payment Debugger on port 1402 before the agent launches. Every outbound HTTP request the MCP `curl` tool makes is routed through the proxy and logged in the debugger.
+  </Tab>
+  <Tab title="Demo mode">
+    `pay server demo` starts a bundled demo gateway with the debugger pre-enabled and a set of sample endpoints that showcase different payment patterns (flat fees, splits, tiered pricing):
+
+    ```bash
+    pay --sandbox server demo
+    ```
+
+    The demo spec is extracted to `./pay-demo.yaml` in your current directory. Use it as a reference for your own spec.
+  </Tab>
+</Tabs>
+
+## Debugger UI
+
+Once started, the Payment Debugger is available at:
+
+- **Gateway mode**: `http://127.0.0.1:1402/` or `http://127.0.0.1:1402/__402/pdb/`
+- **Agent proxy mode**: `http://127.0.0.1:1402/__402/pdb/`
+
+The UI shows each payment flow as a sequence diagram with:
+
+- Request method, path, and HTTP status at each step
+- Full request and response headers
+- Which protocol handled the payment (MPP or x402)
+- Elapsed time per step in milliseconds
+- Structured view of challenge and proof payloads
+
+Flows are updated in real time via a server-sent events (SSE) stream. The sidebar lists all metered and free endpoints defined in the spec, along with their prices, so you can cross-reference what you see in the diagram against what the spec declared.
+
+## How the agent proxy works
+
+When you run `pay --debugger claude` (or `codex`), `pay` starts a transparent forward proxy before launching the agent. The proxy listens on port 1402 by default, stepping up by 1000 (`1402 → 2402 → 3402 → …`) if that port is busy.
+
+The `PAY_DEBUGGER_PROXY` environment variable is set automatically to the proxy's address and forwarded to the MCP server. The MCP `curl` tool uses this to route all requests through the proxy, which logs each exchange to the PDB state and then forwards to the real destination using the `X-Pay-Forward-To` header.
+
+```
+Agent → MCP curl tool → forward proxy (port 1402)
+                              ↓ logs to PDB
+                              ↓ forwards to destination
+                         real API endpoint
+```
+
+Visiting `http://127.0.0.1:1402/` in a browser redirects to `/__402/pdb/` so you land on the debugger UI directly.
+
+<Info>
+The proxy only runs while the agent session is active. Restarting with `--debugger` starts a new proxy and clears the previous session's logs.
+</Info>
+
+## `--debugger` global flag
+
+The `--debugger` flag is a top-level `pay` flag — it applies to any subcommand:
+
+```bash
+pay --debugger server start spec.yml      # gateway + debugger
+pay --debugger --sandbox claude           # agent + debugger
+pay --debugger curl https://example.com   # single curl + debugger
+```
+
+## PAY_DEBUGGER_PROXY environment variable
+
+When `PAY_DEBUGGER_PROXY` is set, the MCP server routes all `curl` calls through the specified proxy URL. This is set automatically by `pay --debugger`, but you can also set it manually to point at any HTTP proxy:
+
+```bash
+export PAY_DEBUGGER_PROXY=http://127.0.0.1:1402
+pay mcp
+```
+
+## Public debugger
+
+A hosted version of the Payment Debugger is available at [https://payment-debugger.vercel.app](https://payment-debugger.vercel.app) for testing against public payment-gated endpoints without running the local gateway.
+
+```bash
+# Test a payment against the public demo endpoint (no local setup needed)
+pay --sandbox curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+```
+
+<Note>
+The public debugger is for exploration and testing only. For production debugging use the embedded debugger — your payment data stays on your machine.
+</Note>
+
+## Cleanup and retention
+
+The embedded PDB runs a background cleanup task every 10 seconds that removes completed flows older than a configurable retention window. This keeps memory usage bounded during long-running gateway sessions. All captured data is in-memory only — nothing is written to disk.

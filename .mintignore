@@ -5,3 +5,11 @@
 # Draft content
 drafts/
 *.draft.mdx
+
+# Starter kit files not part of this documentation site
+essentials/
+agent-ready/
+ai-tools/
+api-reference/
+development.mdx
+snippets/

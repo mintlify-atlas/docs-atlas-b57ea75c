@@ -1,133 +1,99 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
-icon: 'star'
+title: "Solanapay: Programmable Money Payments for HTTP"
+description: "pay is the missing payment layer for HTTP. Handle 402 Payment Required challenges automatically with stablecoin signing on Solana."
 ---
 
-## Setting up
+`pay` is a CLI tool that wraps your existing HTTP clients — `curl`, `wget`, AI coding agents, and more — transparently handling HTTP 402 Payment Required challenges with stablecoin micropayments on Solana. No API keys. No accounts. Just pay and proceed.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Make your first paid API call in under two minutes using sandbox mode.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="download" href="/installation">
+    Install via Homebrew, npm, or build from source on macOS, Linux, and Windows.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="AI Agent Integration" icon="robot" href="/guides/ai-agents">
+    Run Claude Code or Codex with automatic payment support via MCP.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Payment Gateway" icon="server" href="/guides/payment-gateway">
+    Monetize your own API with a YAML-based payment gateway server.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## How it works
 
-Everything you need to create world-class documentation.
+When a server returns an HTTP 402 response, `pay` detects the payment challenge, signs a stablecoin transaction using your local wallet, and retries the request — all transparently, without changing your workflow.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+```bash
+# Without pay — you get a 402
+curl https://payment-debugger.vercel.app/mpp/quote/AAPL
 
-## Make your content agent ready
+# With pay — it handles the 402 and returns the response
+pay --sandbox curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+```
 
-Make your docs work for humans and AI agents alike.
+<Steps>
+  <Step title="Install pay">
+    Install the `pay` CLI via Homebrew or npm.
+    ```bash
+    brew install pay
+    # or
+    npx @solana/pay
+    ```
+  </Step>
+  <Step title="Set up your wallet">
+    Generate a keypair stored securely in your OS credential store (Touch ID, Windows Hello, GNOME Keyring).
+    ```bash
+    pay setup
+    ```
+  </Step>
+  <Step title="Make a paid API call">
+    Wrap any HTTP client with `pay`. Use `--sandbox` for free testing with an auto-funded ephemeral wallet.
+    ```bash
+    pay --sandbox curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+    ```
+  </Step>
+  <Step title="Use with AI agents">
+    Run Claude Code or Codex with `pay` injected — your AI assistant can call paid APIs automatically.
+    ```bash
+    pay --sandbox claude
+    ```
+  </Step>
+</Steps>
 
-<Columns cols={2}>
-  <Card
-    title="Prompt component"
-    icon="robot"
-    href="/agent-ready/prompt"
-  >
-    Embed shareable AI prompts readers can copy or open in Cursor.
-  </Card>
-  <Card
-    title="Visibility"
-    icon="eye"
-    href="/agent-ready/visibility"
-  >
-    Show different content to humans and agents reading your docs.
-  </Card>
-  <Card
-    title="Contextual menu"
-    icon="bolt"
-    href="/agent-ready/contextual"
-  >
-    Give readers one-click access to Claude, ChatGPT, Cursor, and more.
-  </Card>
-  <Card
-    title="AI coding tools"
-    icon="wand-magic-sparkles"
-    href="/ai-tools/claude-code"
-  >
-    Set up Claude Code, Cursor, or Windsurf with Mintlify's skill.
-  </Card>
-</Columns>
+## Key features
 
-## Need inspiration?
+<CardGroup cols={2}>
+  <Card title="Transparent 402 handling" icon="circle-check">
+    Supports both MPP and x402 — the two live payment standards on Solana. Works with any HTTP client.
+  </Card>
+  <Card title="AI-native with MCP" icon="brain">
+    Built-in Model Context Protocol server lets AI agents make paid API calls through the same wallet-approval flow.
+  </Card>
+  <Card title="Skills catalog" icon="magnifying-glass">
+    Browse, search, and install paid API providers directly from the CLI with `pay skills search`.
+  </Card>
+  <Card title="Payment debugger" icon="bug">
+    Local web UI visualizes every 402 challenge-response cycle as a sequence diagram for easy debugging.
+  </Card>
+  <Card title="Payment gateway" icon="shield">
+    Wrap any API with `pay server start` to add stablecoin payments with a YAML spec — no code required.
+  </Card>
+  <Card title="Secure key storage" icon="lock">
+    Keys are never written to disk in plaintext. Uses macOS Keychain, Windows Credential Manager, GNOME Keyring, or 1Password.
+  </Card>
+</CardGroup>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Core concepts
+
+<CardGroup cols={3}>
+  <Card title="How it works" icon="gears" href="/concepts/how-it-works">
+    The 402 challenge-response flow explained.
+  </Card>
+  <Card title="Payment protocols" icon="network-wired" href="/concepts/payment-protocols">
+    MPP and x402 — what they are and when each is used.
+  </Card>
+  <Card title="Wallets and accounts" icon="wallet" href="/concepts/wallets-and-accounts">
+    How pay manages keypairs and account storage.
+  </Card>
+</CardGroup>

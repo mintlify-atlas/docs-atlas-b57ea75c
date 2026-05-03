@@ -1,0 +1,194 @@
+---
+title: "pay server — run a payment gateway proxy"
+description: "pay server start, demo, and scaffold run an HTTP payment gateway proxy. Key flags: --bind, --recipient, --currency, --debugger, --otlp-sidecar, --openapi."
+---
+
+The `pay server` command group runs a payment gateway proxy in front of an existing HTTP API. The gateway intercepts requests to configured endpoints, issues 402 Payment Required challenges using the MPP protocol, verifies payments, and forwards authenticated requests to the upstream service. Free endpoints pass through directly without any payment logic.
+
+```bash
+pay server start <spec.yml>
+pay server demo
+pay server scaffold [output]
+```
+
+## pay server start
+
+Start the payment gateway for a provider YAML spec file. The gateway binds an HTTP server, loads the endpoint configuration, creates MPP challenge servers for each currency, and begins proxying requests.
+
+```bash
+pay server start <spec> [flags]
+```
+
+<ParamField path="spec" type="string" required>
+  Path to the provider YAML spec file. Supports `~` expansion. See [Provider Spec](/reference/provider-spec) for the full schema.
+</ParamField>
+
+<ParamField path="--bind" type="string" optional>
+  Address and port to listen on. Defaults to `0.0.0.0:1402`. The gateway is accessible at `http://127.0.0.1:1402/` locally.
+</ParamField>
+
+<ParamField path="--recipient" type="string" optional>
+  Wallet address (base-58) that receives payments. Falls back to the `operator.recipient` field in the YAML spec, then the `PAY_PAYMENT_RECIPIENT` environment variable, then the fee-payer signer's pubkey.
+</ParamField>
+
+<ParamField path="--currency" type="string" optional>
+  Payment currency for 402 challenges. Defaults to `USDC`. Accepted values: `SOL`, `USDC`, `USDT`, `PYUSD`, `CASH`, or a raw SPL token mint address. The YAML `operator.currencies` field takes precedence when set.
+</ParamField>
+
+<ParamField path="--rpc-url" type="string" optional>
+  Solana RPC endpoint for payment verification. Falls back to `operator.rpc_url` in the YAML, then the `PAY_RPC_URL` environment variable, then a network-appropriate default (`localnet` → hosted Surfpool, `mainnet` → `api.mainnet-beta.solana.com`).
+</ParamField>
+
+<ParamField path="--debugger" type="flag" optional>
+  Launch the Payment Debugger UI alongside the gateway. Automatically enabled in sandbox mode (`pay --sandbox server start`). The debugger is served at `http://127.0.0.1:1402/__402/pdb/`.
+</ParamField>
+
+<ParamField path="--otlp-sidecar" type="HOST:PORT" optional>
+  Export traces and metrics to an OpenTelemetry HTTP sidecar. Provide the host and port in `host:port` format.
+</ParamField>
+
+<ParamField path="--openapi" type="PATH" optional>
+  Path or URL to an OpenAPI 3 or Google Discovery JSON document. When set, the gateway exposes a filtered spec at `GET /openapi.json` with server URLs rewritten to point at the proxy, so AI agents can drive the gateway directly.
+</ParamField>
+
+<ParamField path="--public-url" type="URL" optional>
+  Override the base URL used when rewriting `rootUrl` and `servers[].url` in the served `/openapi.json`. When omitted, the URL is derived from the `Host` header of each incoming request.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Start gateway in sandbox mode with debugger
+pay --sandbox server start ./my-api.yml
+
+# Production gateway on custom port
+pay server start ./my-api.yml --bind 0.0.0.0:8080
+
+# With explicit recipient and currency
+pay server start ./my-api.yml \
+  --recipient 7xKp4nMQb2u3hJrLqWmP5sT8RvUd9cFkGy1oE6iA3wN \
+  --currency USDC
+
+# With OpenTelemetry export
+pay server start ./my-api.yml --otlp-sidecar localhost:4318
+
+# Serve OpenAPI spec for agents
+pay server start ./my-api.yml \
+  --openapi ./openapi.json \
+  --public-url https://my-gateway.example.com
+```
+
+### Sandbox auto-funding
+
+When `--sandbox` is set or when the resolved RPC URL points at a Surfpool endpoint (contains `surfnet` or `surfpool`), the gateway automatically funds the operator wallet via Surfpool cheat codes on every start. This is idempotent and survives Surfpool restarts that would otherwise wipe cheatcode-set balances.
+
+<Note>
+  On mainnet and devnet, the operator wallet must be funded manually. Starting the gateway with a zero-SOL wallet will cause every payment to fail because SPL token transfers require a funded account to derive an ATA.
+</Note>
+
+## pay server demo
+
+Start the gateway with a bundled demo spec in sandbox mode. The demo includes sample metered and free endpoints and automatically enables the Payment Debugger. This command always requires the `--sandbox` flag.
+
+```bash
+pay --sandbox server demo [flags]
+```
+
+<ParamField path="--bind" type="string" optional>
+  Address to bind to. Defaults to `0.0.0.0:1402`.
+</ParamField>
+
+<ParamField path="--recipient" type="string" optional>
+  Recipient wallet address. Defaults to the auto-generated sandbox wallet.
+</ParamField>
+
+<ParamField path="--currency" type="string" optional>
+  Payment currency. Defaults to `USDC`.
+</ParamField>
+
+<ParamField path="--otlp-sidecar" type="HOST:PORT" optional>
+  Export traces to an OTLP sidecar.
+</ParamField>
+
+The demo command writes a `pay-demo.yaml` file to the current directory before starting, so you can inspect or modify the spec.
+
+**Example:**
+
+```bash
+# Start demo gateway with sandbox wallet and debugger
+pay --sandbox server demo
+
+# Open http://127.0.0.1:1402/ to see the Payment Debugger
+```
+
+## pay server scaffold
+
+Generate a starter provider YAML spec with example metered and free endpoints. Edit the output file, then start the gateway with `pay server start`.
+
+```bash
+pay server scaffold [output]
+```
+
+<ParamField path="output" type="string" optional>
+  Output file path. Defaults to `provider.yml`. Returns an error if the file already exists.
+</ParamField>
+
+**Generated template:**
+
+```yaml
+name: my-api
+subdomain: myapi
+title: "My API"
+description: "API description"
+category: ai_ml
+version: v1
+forward_url: https://api.example.com
+accounting: pooled
+
+endpoints:
+  # Free endpoint — no payment required
+  - method: GET
+    path: "v1/health"
+    description: "Health check"
+
+  # Metered endpoint — requires payment
+  - method: POST
+    path: "v1/generate"
+    description: "Generate content"
+    metering:
+      dimensions:
+        - direction: usage
+          unit: requests
+          scale: 1
+          tiers:
+            - price_usd: 0.001
+```
+
+**Example:**
+
+```bash
+# Generate scaffold, edit it, then start
+pay server scaffold my-api.yml
+# Edit my-api.yml to point to your upstream and set prices
+pay --sandbox server start my-api.yml
+```
+
+## Gateway internals
+
+<AccordionGroup>
+  <Accordion title="How metered endpoints work">
+    When a request arrives at a metered endpoint, the gateway returns a 402 with an MPP challenge. The challenge contains the payment amount, currency, recipient, and network. The `pay` client on the other side signs a payment credential and retries the request with an `Authorization` header. The gateway verifies the credential on-chain and forwards the request to the upstream if valid.
+  </Accordion>
+  <Accordion title="How free endpoints work">
+    Requests to endpoints not listed in the spec return 404. Requests to endpoints marked without `metering` are forwarded directly to the upstream with no payment check.
+  </Accordion>
+  <Accordion title="Built-in routes">
+    The gateway always exposes:
+    - `GET /__402/health` — health check (returns `ok`)
+    - `POST /__402/rpc` — browser RPC proxy (filtered to safe methods)
+    - `GET /__402/endpoints` — JSON list of configured endpoints
+    - `POST /__402/verify` — payment verification endpoint
+    - `GET /openapi.json` — filtered OpenAPI spec (when `--openapi` is set)
+    - `/__402/pdb/*` — Payment Debugger UI (when `--debugger` is set)
+  </Accordion>
+</AccordionGroup>

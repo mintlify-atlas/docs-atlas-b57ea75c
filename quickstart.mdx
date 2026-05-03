@@ -1,81 +1,109 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Quickstart: make your first paid API call"
+description: "Install pay and make a real stablecoin-gated API call in under two minutes using sandbox mode — no wallet setup or real money required."
+icon: "rocket"
 ---
 
-## Get started in three steps
+The fastest way to see `pay` in action is with `--sandbox` mode. Sandbox uses an ephemeral wallet that is automatically generated and funded on first use — no real money, no setup required. This page walks you through installing `pay` and making your first paid API call.
 
-Get your documentation site running locally and make your first customization.
+## Before you begin
 
-### Step 1: Set up your local environment
+You need `pay` installed. If you haven't installed it yet, run:
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+```bash
+brew install pay
+```
 
-### Step 2: Deploy your changes
+For npm, Linux, Windows, or source builds, see the [installation guide](/installation).
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+## Make your first paid API call
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+<Steps>
+  <Step title="Try the call without pay">
+    First, see what a stablecoin-gated API returns without `pay`. This endpoint returns a real-time stock quote, but requires a micropayment:
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    ```bash
+    curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+    ```
 
-### Step 3: Go live
+    The server responds with HTTP 402 and a payment challenge in the headers. Without `pay`, that's where the request stops.
+  </Step>
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+  <Step title="Wrap the call with pay --sandbox">
+    Now run the same command wrapped with `pay --sandbox`:
+
+    ```bash
+    pay --sandbox curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+    ```
+
+    `pay` detects the 402, generates an ephemeral funded wallet, signs the payment, and retries the request. You should see a JSON response similar to:
+
+    ```json
+    {
+      "symbol": "AAPL",
+      "price": 189.42,
+      "currency": "USD",
+      "timestamp": "2025-01-15T14:23:01Z"
+    }
+    ```
+
+    <Note>
+      On first use, `pay` prints a notice that it generated and stored an ephemeral localnet wallet at `~/.config/pay/accounts.yml`. The same wallet is reused on subsequent `--sandbox` runs.
+    </Note>
+  </Step>
+
+  <Step title="Try with an AI agent">
+    `pay` works equally well as a wrapper for AI coding agents. Run Claude Code with payment support injected:
+
+    ```bash
+    pay --sandbox claude
+    ```
+
+    Inside the Claude Code session, the agent can call paid APIs using the built-in MCP tools — `pay` handles all 402 challenges transparently.
+
+    <Tip>
+      You can also use Codex: `pay --sandbox codex`
+    </Tip>
+  </Step>
+</Steps>
+
+## What just happened
+
+When `pay` intercepted the 402 response, it:
+
+1. Read the `WWW-Authenticate` (or equivalent) header to identify the payment protocol — in this case, MPP.
+2. Decoded the payment challenge to determine the amount, currency, recipient, and network.
+3. Selected an appropriate wallet (the ephemeral sandbox wallet in this case).
+4. Built and signed the stablecoin transaction locally.
+5. Retried the original request with an `Authorization` header containing the signed payment proof.
+6. Returned the final API response to you.
+
+Everything from step 2 onward happens locally. No credentials leave your machine.
+
+## Understanding sandbox mode
+
+The `--sandbox` flag does two things:
+
+- Forces the network to `localnet`, routing all transactions through the hosted [Surfpool](https://surfnet.dev) sandbox RPC.
+- Auto-generates and auto-funds an ephemeral wallet on first use, so you never need to add real funds for testing.
+
+<Warning>
+  Sandbox wallets hold no real value and should not be used on mainnet. To make payments with real stablecoins, run `pay setup` to create a mainnet wallet, then fund it and drop the `--sandbox` flag.
+</Warning>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Full installation options" icon="download" href="/installation">
+    Homebrew, npm, and source builds for macOS, Linux, and Windows.
+  </Card>
+  <Card title="Set up your wallet" icon="wallet" href="/cli/setup">
+    Run `pay setup` to create a Touch ID-protected mainnet wallet.
+  </Card>
+  <Card title="AI agent integration" icon="robot" href="/guides/ai-agents">
+    Configure Claude Code and Codex for automatic payment support.
+  </Card>
+  <Card title="Skills catalog" icon="magnifying-glass" href="/cli/skills">
+    Discover and install paid API providers with `pay skills search`.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

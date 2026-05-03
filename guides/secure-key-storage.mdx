@@ -1,0 +1,215 @@
+---
+title: 'Secure Keypair Storage Backends'
+description: 'pay stores Solana keypairs in OS credential stores — Keychain, Windows Credential Manager, GNOME Keyring, or 1Password. Keys never touch disk in plaintext.'
+---
+
+`pay` never writes private key material to disk in plaintext. Instead it stores keypairs in the OS credential store for your platform, with optional biometric authentication before any payment is signed. The auth gate (Touch ID, Windows Hello, polkit, or 1Password) is layered separately from the storage backend, so the security boundary is the OS credential store's own encryption — not just a prompt.
+
+The `auth_required` setting controls whether every payment requires a biometric or password prompt. It defaults to `true` on mainnet and `false` on localnet/devnet.
+
+## Platform defaults
+
+`pay setup` automatically selects the right backend for your platform and prompts for biometric enrollment where supported:
+
+```bash
+pay setup
+```
+
+| Platform | Default backend | Auth mechanism |
+|----------|----------------|----------------|
+| macOS | `keychain` | Touch ID (falls back to password) |
+| Windows | `windows-hello` | Windows Hello (PIN or biometric) |
+| Linux | `gnome-keyring` | GNOME Secret Service via polkit |
+
+## Backend reference
+
+<AccordionGroup>
+  <Accordion title="macOS Keychain (backend: keychain)">
+    Stores the keypair in macOS Keychain via a compiled Swift helper (`~/.cache/pay/pay.sh`). The helper is compiled from embedded source on first use and code-signed.
+
+    **Setup:**
+    ```bash
+    pay setup
+    # or explicitly:
+    pay setup --backend keychain
+    ```
+
+    **What happens at payment time:**
+    - On mainnet with `auth_required: true` — Touch ID prompt (falls back to macOS password)
+    - On devnet/localnet with `auth_required: false` — no prompt
+
+    **Key facts:**
+    - Keypair stored with Keychain ACL — other processes cannot read it without a signed prompt
+    - Key stays on this device only (`ThisDeviceOnly` sync mode)
+    - The Swift helper is verified against an embedded signature on every use; a tampered or replaced binary is rejected and removed
+
+    <Note>
+    If the helper fails to compile (Xcode Command Line Tools not installed), run `xcode-select --install` and retry `pay setup`.
+    </Note>
+  </Accordion>
+
+  <Accordion title="Windows Credential Manager (backend: windows-hello)">
+    Stores the keypair in Windows Credential Manager with Windows Hello as the auth gate (PIN, fingerprint, or face recognition).
+
+    **Setup:**
+    ```bash
+    pay setup
+    # or explicitly:
+    pay setup --backend windows-hello
+    ```
+
+    **What happens at payment time:**
+    - On mainnet with `auth_required: true` — Windows Hello prompt
+    - On devnet/localnet with `auth_required: false` — no prompt
+
+    **Key facts:**
+    - Stored via Windows Credential Manager API
+    - Windows Hello enrollment is required; if unavailable, `pay setup` falls back to a password prompt
+    - The prompt message includes the payment amount and destination so you know exactly what you're signing
+
+    <Tip>
+    On Windows, `pay --sandbox claude` and `pay --sandbox codex` work without any Windows Hello prompt — sandbox accounts use ephemeral keypairs generated without auth requirements.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="GNOME Keyring (backend: gnome-keyring)">
+    Stores the keypair in GNOME Secret Service (libsecret) with polkit as the auth gate. Requires a one-time polkit policy installation.
+
+    **Setup:**
+    ```bash
+    # Install the polkit policy (required once per machine)
+    sudo cp rust/config/polkit/sh.pay.unlock-keypair.policy \
+         /usr/share/polkit-1/actions/
+
+    # Then run setup as normal
+    pay setup
+    # or explicitly:
+    pay setup --backend gnome-keyring
+    ```
+
+    The polkit policy grants `pay` the right to prompt for your password or fingerprint (via `pkexec`) before accessing the keypair. Without it, keyring operations may fail with an auth error.
+
+    **What happens at payment time:**
+    - On mainnet with `auth_required: true` — polkit dialog (password or fingerprint)
+    - On devnet/localnet with `auth_required: false` — no prompt
+
+    **Key facts:**
+    - Requires GNOME Keyring (or another Secret Service implementation) to be running
+    - Check availability: `pay setup` will warn if Secret Service is not found
+
+    <Warning>
+    If you see "auth failed" errors on Linux, the polkit policy is likely missing. Run the `sudo cp` command above and retry.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="1Password (backend: 1password)">
+    Stores the keypair in a 1Password vault as a Crypto Wallet item via the `op` CLI. Authentication is handled entirely by 1Password — the `op` CLI signs out and back in before each access, triggering 1Password's own biometric or password prompt.
+
+    **Setup:**
+    ```bash
+    pay setup --backend 1password --vault "Personal"
+    ```
+
+    The `--vault` flag specifies which vault to use. The wallet's public key is also stored in the item's Wallet Address field for easy identification in the 1Password UI.
+
+    **What happens at payment time:**
+    - Every keypair access triggers a 1Password `op signin` call
+    - 1Password's own biometric/password prompt appears regardless of `auth_required`
+
+    **Key facts:**
+    - Cross-platform — works on macOS, Windows, and Linux
+    - Requires the [`op` CLI](https://developer.1password.com/docs/cli/) to be installed and authenticated
+    - Items are tagged `pay` for easy filtering in the 1Password app
+    - Vault syncs are controlled by 1Password's own sync settings
+
+    ```bash
+    # Check if op CLI is available
+    op --version
+    ```
+  </Accordion>
+
+  <Accordion title="File-based keypair (backend: file)">
+    Stores the keypair as a JSON file on disk. There is no auth gate — the file is read directly. Use this for CI/CD pipelines and scripting where interactive prompts are not available.
+
+    **Setup:**
+    ```bash
+    pay account new ci-bot --backend file
+    ```
+
+    **What happens at payment time:**
+    - No prompt — the file is read directly
+    - File permissions are your only protection
+
+    **Key facts:**
+    - JSON format (standard Solana keypair array)
+    - Suitable for headless environments: GitHub Actions, Docker containers, server automation
+    - Combine with `PAY_ACTIVE_ACCOUNT` to select the account without interactive prompts
+
+    <Warning>
+    File-based keypairs are only as secure as the filesystem permissions protecting them. Do not commit keypair files to version control. In CI, inject them as secrets.
+    </Warning>
+  </Accordion>
+</AccordionGroup>
+
+## auth_required and network defaults
+
+The `auth_required` flag on an account controls whether loading the keypair triggers a biometric/password prompt:
+
+| Network | `auth_required` default | Behavior |
+|---------|------------------------|----------|
+| `mainnet` | `true` | Every payment requires auth (Touch ID, etc.) |
+| `devnet` | `false` | No prompt — suitable for testing |
+| `localnet` | `false` | No prompt — suitable for local development |
+
+You can override the default by editing `auth_required` directly in `~/.config/pay/accounts.yml` after creating the account:
+
+```yaml
+accounts:
+  devnet:
+    myaccount:
+      keystore: gnome-keyring
+      auth_required: true   # force auth even on devnet
+      pubkey: ABc...
+```
+
+## Sandbox mode
+
+Sandbox accounts (`pay --sandbox ...`) are ephemeral keypairs generated fresh for each session. They are stored without an auth requirement and funded automatically via Surfpool. They are not persisted between sessions.
+
+```bash
+# Sandbox — no setup needed, ephemeral keypair auto-funded
+pay --sandbox curl https://payment-debugger.vercel.app/mpp/quote/AAPL
+```
+
+## Account naming
+
+`pay setup` derives the account name from your OS username (`$USER` on Unix, `$USERNAME` on Windows, or `whoami` output). It falls back to `"default"` if no username is resolvable. Account names may contain `a-z`, `0-9`, `.`, `_`, and `-`.
+
+## CI/CD usage
+
+For automated environments, use the file backend and set `PAY_ACTIVE_ACCOUNT` to select the account:
+
+<Steps>
+  <Step title="Generate a keypair for CI">
+    ```bash
+    pay account new ci-bot --backend file
+    ```
+  </Step>
+  <Step title="Export the keypair as a secret">
+    Copy the keypair file path shown by the above command. In your CI system, add it as a secret (e.g., `PAY_KEYPAIR_JSON`).
+  </Step>
+  <Step title="Use the account in CI">
+    ```bash
+    export PAY_ACTIVE_ACCOUNT=ci-bot
+    pay curl https://api.example.com/endpoint
+    ```
+    Or for headless agent mode:
+    ```bash
+    NO_DNA=1 PAY_ACTIVE_ACCOUNT=ci-bot pay curl https://api.example.com/endpoint
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+Fund your CI account with a small USDC balance — just enough for the API calls your tests make. Keep mainnet CI accounts separate from developer accounts so a compromised CI secret doesn't expose your personal wallet.
+</Tip>

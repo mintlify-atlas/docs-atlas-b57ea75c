@@ -1,0 +1,116 @@
+---
+title: "pay send and pay topup — transfer and fund wallets"
+description: "pay send transfers SOL to any address. pay topup funds your account via Surfpool on sandbox or MoonPay on mainnet. Key flags: --verbose, --sandbox, --account."
+---
+
+`pay send` and `pay topup` handle wallet funding. `pay send` transfers SOL to any address using your active account keypair. `pay topup` opens the funding flow for your own account — auto-funded via Surfpool on sandbox/localnet, or via MoonPay in your browser on mainnet.
+
+## pay send
+
+Send SOL from your active account to any recipient address. The transaction is submitted to the configured RPC endpoint and the transaction signature is written to stdout.
+
+```bash
+pay send <amount> <recipient>
+```
+
+<ParamField path="amount" type="string" required>
+  Amount of SOL to send. Accepts decimal values (for example `0.1`) or `*` to send the entire balance minus the transaction fee.
+</ParamField>
+
+<ParamField path="recipient" type="string" required>
+  Recipient public key in base-58 format.
+</ParamField>
+
+The command uses the active account keypair. To use a specific account, combine with the global `--account` flag.
+
+**Examples:**
+
+```bash
+# Send 0.1 SOL
+pay send 0.1 7xKp4nMQb2u3hJrLqWmP5sT8RvUd9cFkGy1oE6iA3wN
+
+# Send entire balance
+pay send '*' 7xKp4nMQb2u3hJrLqWmP5sT8RvUd9cFkGy1oE6iA3wN
+
+# Verbose output — shows sending status
+pay --verbose send 0.5 7xKp4nMQb2u3hJrLqWmP5sT8RvUd9cFkGy1oE6iA3wN
+
+# Use a specific account
+pay --account work send 0.1 7xKp4nMQb2u3hJrLqWmP5sT8RvUd9cFkGy1oE6iA3wN
+```
+
+The transaction signature is printed to stdout so you can pipe it to other tools:
+
+```bash
+SIG=$(pay send 0.1 <address>)
+echo "https://solscan.io/tx/$SIG"
+```
+
+<Note>
+  `pay send` submits a SOL lamport transfer, not a stablecoin transfer. To send USDC or other SPL tokens, use the `solana` command via `pay solana spl-token transfer` or a wallet application.
+</Note>
+
+## pay topup
+
+Fund your pay account. On sandbox and localnet, the wallet is funded automatically via Surfpool. On mainnet, the command opens MoonPay in your browser.
+
+```bash
+pay topup [--account <address>] [--sandbox]
+```
+
+<ParamField path="--account" type="string" optional>
+  Wallet address to fund. Defaults to your active mainnet account from `accounts.yml`.
+</ParamField>
+
+<ParamField path="--sandbox" type="flag" optional>
+  Fund the sandbox (localnet) account instead of mainnet. Routes to the hosted Surfpool sandbox RPC.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Fund mainnet account (opens MoonPay)
+pay topup
+
+# Fund sandbox account (auto-funded via Surfpool)
+pay topup --sandbox
+
+# Fund a specific address
+pay topup --account 7xKp4nMQb2u3hJrLqWmP5sT8RvUd9cFkGy1oE6iA3wN
+```
+
+### Sandbox auto-funding flow
+
+When `--sandbox` is set or when `pay --sandbox` is active, `pay topup` deposits funds via Surfpool's `surfnet_setAccount` and `surfnet_setTokenAccount` RPC methods. This is the same mechanism used by `pay setup` and `pay server start` in sandbox mode. The operation is idempotent — calling it repeatedly is safe.
+
+### Mainnet funding flow
+
+On mainnet, `pay topup` runs an interactive TUI that displays your wallet address and a QR code, then opens MoonPay in your default browser. MoonPay accepts credit cards and other fiat payment methods to purchase and transfer USDC directly to your wallet.
+
+<Steps>
+  <Step title="Check balance">
+    `pay topup` reads your active mainnet account from `accounts.yml` and fetches the current balance.
+  </Step>
+  <Step title="Open funding UI">
+    An interactive TUI displays your wallet address and waits. On mainnet, MoonPay opens in your browser.
+  </Step>
+  <Step title="Confirm receipt">
+    Once funds arrive, the TUI detects the balance change and confirms the amount received and the transaction hash.
+  </Step>
+</Steps>
+
+**After a successful topup, `pay` prints:**
+
+```
+  Funded!
+  ✔  $10.00 USDC
+  tx  https://solscan.io/tx/<signature>
+```
+
+<Tip>
+  For development and testing, always use `pay --sandbox topup` or pass `--sandbox` to the parent command. This avoids spending real funds and works without a MoonPay account.
+</Tip>
+
+<Warning>
+  On mainnet, `pay topup` requires an existing mainnet account. If you have not run `pay setup` yet, `pay` will prompt you to do so first.
+</Warning>

@@ -1,0 +1,130 @@
+---
+title: "Installing pay on macOS, Linux, and Windows"
+description: "Install the pay CLI via Homebrew, npm/npx, or from source. Covers all supported platforms and the post-install wallet setup step required."
+icon: "download"
+---
+
+`pay` is a single binary CLI. Choose the installation method that best fits your platform and workflow — Homebrew for macOS, npm/npx for cross-platform use, or a source build if you want the latest development version.
+
+## Installation methods
+
+<Tabs>
+  <Tab title="Homebrew">
+    The recommended way to install `pay` on macOS:
+
+    ```bash
+    brew install pay
+    ```
+
+    Homebrew installs the correct prebuilt binary for your architecture (`aarch64-apple-darwin` for Apple Silicon, `x86_64-apple-darwin` for Intel) and keeps `pay` up to date with `brew upgrade`.
+  </Tab>
+  <Tab title="npm / npx">
+    Install globally with npm (requires Node.js 20 or later):
+
+    ```bash
+    npm install -g @solana/pay
+    ```
+
+    Or run without a global install using npx:
+
+    ```bash
+    npx @solana/pay --version
+    ```
+
+    The npm package downloads the correct prebuilt binary for your platform at install time. The binary is exposed as the `pay` command via the package's `bin.pay` entry point (`./run.cjs`).
+
+    <Note>
+      `npx @solana/pay` works on macOS, Linux, and Windows without Homebrew or a Rust toolchain. It is the fastest way to try `pay` on any platform that has Node.js installed.
+    </Note>
+  </Tab>
+  <Tab title="From source">
+    Clone the repository and build with `just`:
+
+    ```bash
+    git clone https://github.com/solana-foundation/pay.git
+    cd pay
+    just install pay
+    ```
+
+    This runs `cargo cli-install` after building the embedded Payment Debugger UI. You need Rust, `cargo`, and `pnpm` installed.
+
+    To update an existing source installation:
+
+    ```bash
+    just update pay
+    ```
+
+    This pulls the latest changes, rebuilds, and runs `pay setup --update` to refresh MCP configs.
+  </Tab>
+</Tabs>
+
+## Verify the installation
+
+After installing, confirm `pay` is on your PATH:
+
+```bash
+pay --version
+```
+
+You should see output like `pay 0.x.x`. If the command is not found, ensure your PATH includes the directory where Homebrew or npm places binaries.
+
+## Supported platforms
+
+`pay` ships prebuilt binaries for the following targets:
+
+| Platform | Architecture | Target triple |
+|----------|-------------|---------------|
+| macOS | Apple Silicon | `aarch64-apple-darwin` |
+| macOS | Intel | `x86_64-apple-darwin` |
+| Linux | ARM64 (glibc) | `aarch64-unknown-linux-gnu` |
+| Linux | ARM64 (musl) | `aarch64-unknown-linux-musl` |
+| Linux | x86_64 (glibc) | `x86_64-unknown-linux-gnu` |
+| Linux | x86_64 (musl) | `x86_64-unknown-linux-musl` |
+| Windows | x86_64 | `x86_64-pc-windows-msvc` |
+
+The npm package (`@solana/pay`) selects and downloads the correct binary for your platform at install time.
+
+## Post-install: set up your wallet
+
+After installing, run `pay setup` to generate a keypair and store it in your OS credential store:
+
+```bash
+pay setup
+```
+
+`pay setup` does the following:
+
+1. Generates a new Solana keypair.
+2. Stores it securely using your OS's native credential store (Touch ID on macOS, Windows Hello on Windows, GNOME Keyring on Linux — or 1Password if you prefer).
+3. Installs the `pay` MCP server entry into Claude Code, Claude Desktop, and Codex if they are detected.
+4. Optionally installs the `pay` agent skill for your coding agents.
+5. Walks you through funding your wallet on mainnet.
+
+<Note>
+  If you only want to test `pay` without real money, skip `pay setup` and use `--sandbox` instead. Sandbox mode auto-generates an ephemeral funded wallet with no manual steps required.
+</Note>
+
+## Linux: polkit setup
+
+On Linux, `pay` uses GNOME Keyring via the Secret Service API. Unlocking the keypair requires a polkit authentication policy. If you encounter an "auth failed" error when running `pay topup` or `pay curl` without `--sandbox`, install the policy with:
+
+```bash
+sudo cp rust/config/polkit/sh.pay.unlock-keypair.policy /usr/share/polkit-1/actions/
+```
+
+This grants `pay` the right to prompt for your password or fingerprint before accessing the keypair. You only need to do this once.
+
+<Warning>
+  The polkit policy file is included in the repository at `rust/config/polkit/sh.pay.unlock-keypair.policy`. If you installed via Homebrew or npm rather than from source, download it from the [GitHub repository](https://github.com/solana-foundation/pay).
+</Warning>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Make your first paid API call in under two minutes using sandbox mode.
+  </Card>
+  <Card title="Wallet setup" icon="wallet" href="/cli/setup">
+    Full reference for `pay setup` options and storage backends.
+  </Card>
+</CardGroup>

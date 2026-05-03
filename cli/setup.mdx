@@ -1,0 +1,108 @@
+---
+title: "pay setup — generate keypair and configure pay"
+description: "pay setup generates a keypair, stores it securely, and installs MCP configs for Claude Code, Claude Desktop, and Codex. Key flags: --force, --backend, --update."
+---
+
+`pay setup` is the first command you run after installing `pay`. It generates a fresh ed25519 keypair, stores it in your platform's secure keystore, installs the pay MCP server into every supported AI coding agent on your machine, and walks you through funding your wallet.
+
+```bash
+pay setup
+```
+
+If you invoke a payment-bearing command on a fresh install (for example `pay claude "find a weather API"`), `pay` detects that no account is configured and runs `pay setup` automatically before continuing.
+
+## Flags
+
+<ParamField path="--force" type="flag" optional>
+  Replace an existing account with a new one. Without this flag, `pay setup` exits early if an account for the current system user already exists.
+</ParamField>
+
+<ParamField path="--backend" type="string" optional>
+  Storage backend for the keypair. Accepted values depend on your operating system:
+
+  - `keychain` — macOS Keychain with Touch ID (macOS only)
+  - `gnome-keyring` — GNOME Keyring with password prompt (Linux only)
+  - `windows-hello` — Windows Credential Manager with Hello (Windows only)
+  - `1password` — 1Password CLI (`op`) on any platform
+
+  When omitted and a TTY is available, `pay setup` shows an interactive picker. In non-interactive environments (CI, pipes), you must pass `--backend` explicitly.
+</ParamField>
+
+<ParamField path="--vault" type="string" optional>
+  1Password vault name. Only relevant when `--backend=1password`. When omitted, the keypair is stored in the default vault for your 1Password account.
+</ParamField>
+
+<ParamField path="--update" type="flag" optional>
+  Re-install MCP configurations and the agent skill without creating a new account. Use this after upgrading `pay` or after adding a new AI coding agent.
+
+  ```bash
+  pay setup --update
+  ```
+</ParamField>
+
+## Setup flow
+
+<Steps>
+  <Step title="Skill installation">
+    If `npx` is available on `PATH`, `pay setup` offers to install the pay agent skill for your coding agents (Claude Code, Cursor, and others). This gives agents the knowledge to use paid APIs through `pay`.
+  </Step>
+  <Step title="MCP config installation">
+    `pay` scans for supported applications and injects its MCP server entry into each config it finds:
+
+    | Application | Config file |
+    |---|---|
+    | Claude Code | `~/.claude.json` |
+    | Claude Desktop (macOS) | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+    | Claude Desktop (Linux) | `~/.config/Claude/claude_desktop_config.json` |
+    | Claude Desktop (Windows) | `%APPDATA%\Claude\claude_desktop_config.json` |
+    | Codex | `~/.codex/config.toml` |
+
+    The MCP entry registers `pay mcp` as an MCP server process. The Codex entry also sets `enabled_tools` to limit which tools the agent can invoke: `curl`, `search_catalog`, `list_catalog`, `get_catalog_entry`, `get_balance`, `topup`, and `create_skill`.
+  </Step>
+  <Step title="Keypair generation">
+    `pay` generates a fresh ed25519 keypair and stores it in the selected backend. The account name is derived from your system username (`$USER` / `$USERNAME` / `whoami`) and stored under the `mainnet` network in `~/.config/pay/accounts.yml`.
+  </Step>
+  <Step title="Funding flow">
+    After key generation, `pay` opens an interactive TUI that guides you through topping up your wallet. On mainnet this opens MoonPay in your browser. On sandbox and localnet, the wallet is funded automatically via Surfpool cheat codes.
+  </Step>
+</Steps>
+
+## Examples
+
+<Tabs>
+  <Tab title="Standard setup">
+    ```bash
+    # Interactive setup — picks backend, installs MCPs, runs funding flow
+    pay setup
+    ```
+  </Tab>
+  <Tab title="Specify backend">
+    ```bash
+    # macOS with explicit keychain backend
+    pay setup --backend keychain
+
+    # 1Password backend with specific vault
+    pay setup --backend 1password --vault "Developer Keys"
+    ```
+  </Tab>
+  <Tab title="Force replace account">
+    ```bash
+    # Replace existing account (new keypair, new funding)
+    pay setup --force
+    ```
+  </Tab>
+  <Tab title="Update MCP configs only">
+    ```bash
+    # Re-install MCP configs without touching the account
+    pay setup --update
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  The account name is always derived from your operating system username. If you want accounts with custom names (for example, to separate work and personal wallets), use `pay account new <name>` after setup.
+</Note>
+
+<Warning>
+  `--force` generates a completely new keypair. The old keypair is overwritten in the keystore and cannot be recovered unless you previously exported it with `pay account export`.
+</Warning>

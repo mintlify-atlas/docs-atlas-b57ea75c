@@ -1,0 +1,259 @@
+---
+title: 'Monetizing APIs with the Payment Gateway Server'
+description: 'Wrap any existing HTTP API with automatic stablecoin payment enforcement using pay server start — no changes to your upstream code required.'
+---
+
+`pay server start <spec.yml>` wraps any existing HTTP API with a payment-enforcement proxy. Each request to a metered endpoint triggers an MPP or x402 challenge; the client must pay before the proxy forwards the request upstream. Free endpoints pass through without any payment overhead. You define the entire surface — paths, prices, currencies, and recipient wallet — in a single YAML spec file.
+
+## Generating a starter spec
+
+Use the scaffold command to create a minimal working spec:
+
+```bash
+pay server scaffold
+```
+
+This writes `provider.yml` to the current directory with commented examples of both free and metered endpoints. You can also pass a custom output path:
+
+```bash
+pay server scaffold myapi.yml
+```
+
+The generated file looks like this:
+
+```yaml
+name: my-api
+subdomain: myapi
+title: "My API"
+description: "API description"
+category: ai_ml
+version: v1
+forward_url: https://api.example.com
+accounting: pooled
+
+endpoints:
+  # Free endpoint — no payment required
+  - method: GET
+    path: "v1/health"
+    description: "Health check"
+
+  # Metered endpoint — requires payment
+  - method: POST
+    path: "v1/generate"
+    description: "Generate content"
+    metering:
+      dimensions:
+        - direction: usage
+          unit: requests
+          scale: 1
+          tiers:
+            - price_usd: 0.001
+```
+
+## Spec structure
+
+### Top-level fields
+
+| Field | Description |
+|-------|-------------|
+| `name` | Short identifier for this API (used in catalog entries) |
+| `subdomain` | URL-safe subdomain label |
+| `title` | Human-readable title |
+| `description` | Brief description of what the API does |
+| `category` | Category tag (e.g., `ai_ml`, `data`, `finance`) |
+| `version` | API version string |
+| `forward_url` | Upstream base URL that requests are proxied to |
+| `accounting` | Payment accounting mode (`pooled` or per-request) |
+
+### Routing config
+
+The `routing` field controls how the gateway forwards requests. For most use cases, use the inline `forward_url` at the top level. For advanced routing you can specify a `routing` block with `type: proxy` (forward to upstream) or `type: respond` (gateway handles responses itself, as in the bundled demo).
+
+### Operator config
+
+The `operator` block controls who receives payments and how:
+
+```yaml
+operator:
+  network: mainnet          # mainnet | devnet | localnet
+  rpc_url: https://...      # Solana RPC endpoint (optional, has defaults)
+  recipient: <base58-pubkey> # Wallet address that receives payments
+  currencies:
+    usd: ["USDC", "USDT"]   # Accepted stablecoin currencies
+  fee_payer: true            # Server co-signs to cover transaction fees
+  signer:
+    account: gateway         # Named account from pay accounts.yml
+    # Or use a file-based keypair:
+    # file: /secrets/keypair.json
+    # Or GCP KMS (requires gcp_kms build feature):
+    # gcp_kms:
+    #   key_resource_name: projects/my-project/...
+```
+
+The `recipient` field resolves in this order: `operator.recipient` in YAML → `--recipient` CLI flag → `PAY_PAYMENT_RECIPIENT` env var → the fee-payer signer's own pubkey.
+
+### Endpoint metering
+
+Each endpoint can be free or metered. Metered endpoints require a `metering` block:
+
+```yaml
+endpoints:
+  - method: POST
+    path: "v1/completions"
+    description: "LLM completion endpoint"
+    metering:
+      dimensions:
+        - direction: usage
+          unit: requests
+          scale: 1
+          tiers:
+            - price_usd: 0.005
+```
+
+**Tiered pricing** lets you offer volume discounts. Use `up_to` to cap each tier:
+
+```yaml
+metering:
+  dimensions:
+    - direction: usage
+      unit: requests
+      scale: 1
+      tiers:
+        - up_to: 1000
+          price_usd: 0.10
+        - up_to: 100000
+          price_usd: 0.05
+        - price_usd: 0.02    # unlimited tier (no up_to)
+```
+
+### Payment splits
+
+Splits distribute each payment across multiple wallets in a single atomic transaction. You can split by fixed amount or percentage:
+
+```yaml
+metering:
+  dimensions:
+    - direction: usage
+      unit: requests
+      scale: 1
+      tiers:
+        - price_usd: 100.00
+  splits:
+    - recipient: vendor
+      amount: 85.00
+      memo: "Vendor payout"
+    - recipient: payment_processor
+      percent: 2.9
+      memo: "Processing fee"
+    - recipient: tax_authority
+      amount: 7.00
+      memo: "Withholding tax"
+```
+
+Named recipients are declared in a top-level `recipients` block and can reference environment variables for dynamic wallets:
+
+```yaml
+recipients:
+  vendor:
+    account: "CNR1b172rotbSG6kCpfR76KB2ios2y7X4p8yEEc7pjLu"
+    label: "Vendor"
+  affiliate:
+    account: "${AFFILIATE_WALLET}"    # resolved at runtime from env
+    label: "Affiliate"
+```
+
+### Session payments
+
+Session config enables pre-authorized payment channels, reducing per-request friction for high-frequency APIs:
+
+```yaml
+session:
+  cap_usdc: 10.00            # Maximum USDC the session can spend
+  min_voucher_delta: 0.001   # Minimum increment per voucher
+  modes: ["push"]            # push | pull
+  batch_open_interval_ms: 5000
+```
+
+## Starting the gateway
+
+```bash
+# Basic start — uses recipient and currency from the YAML operator block
+pay server start spec.yml
+
+# Override recipient and currency via CLI flags
+pay server start spec.yml --recipient <base58-pubkey> --currency USDC
+
+# Sandbox mode — auto-funds an ephemeral keypair, enables debugger
+pay --sandbox server start spec.yml
+```
+
+The default bind address is `0.0.0.0:1402`. Override it with `--bind`:
+
+```bash
+pay server start spec.yml --bind 0.0.0.0:8080
+```
+
+## Gateway system endpoints
+
+The gateway exposes these built-in routes regardless of your spec:
+
+| Path | Method | Description |
+|------|--------|-------------|
+| `/__402/health` | GET | Health check — returns `ok` |
+| `/__402/endpoints` | GET | JSON list of all endpoints and their prices |
+| `/__402/verify` | POST | Payment verification endpoint used by MPP clients |
+| `/__402/rpc` | POST | Browser RPC proxy (restricted to safe methods) |
+| `/__402/pdb/` | GET | Payment Debugger UI (when `--debugger` is active) |
+| `/openapi.json` | GET | Rewritten OpenAPI spec (when `--openapi` is set) |
+
+### Serving an OpenAPI spec
+
+Pass `--openapi` to serve a rewritten API spec at `/openapi.json` with `servers[].url` pointing at the proxy instead of the upstream:
+
+```bash
+pay server start spec.yml --openapi ./upstream-openapi.json
+pay server start spec.yml --openapi https://api.example.com/openapi.json
+```
+
+This lets AI agents drive the proxy directly from the spec without needing to know the upstream URL.
+
+## Demo mode
+
+`pay server demo` starts a pre-built gateway with the bundled demo spec and the Payment Debugger enabled. It's a quick way to see the full payment flow without writing any YAML:
+
+```bash
+pay --sandbox server demo
+```
+
+<Note>
+`pay server demo` is intended for local testing. Use `pay --sandbox server demo` for the simplest experience — sandbox mode auto-funds the ephemeral wallet and enables the Payment Debugger automatically.
+</Note>
+
+## Deployment
+
+### Environment variables
+
+| Variable | Description |
+|----------|-------------|
+| `PAY_PAYMENT_RECIPIENT` | Wallet address that receives payments (overrides YAML) |
+| `PAY_RPC_URL` | Solana RPC endpoint |
+| `PAY_MPP_CHALLENGE_SECRET` | Secret key for signing MPP challenges (generated randomly if unset) |
+| `PAY_SESSION_SECRET` | Secret key for session tokens (falls back to `PAY_MPP_CHALLENGE_SECRET`) |
+| `PAY_NETWORK_ENFORCED` | Force a specific network regardless of spec |
+
+### Docker
+
+The gateway binary has no runtime dependencies beyond the YAML spec and a funded operator wallet. A minimal Dockerfile:
+
+```dockerfile
+FROM debian:bookworm-slim
+COPY pay /usr/local/bin/pay
+COPY spec.yml /app/spec.yml
+ENV PAY_PAYMENT_RECIPIENT=<your-pubkey>
+EXPOSE 1402
+CMD ["pay", "server", "start", "/app/spec.yml"]
+```
+
+<Tip>
+In production, pass `PAY_MPP_CHALLENGE_SECRET` as a secret (not baked into the image) so MPP challenges are consistently signed across restarts and replicas.
+</Tip>

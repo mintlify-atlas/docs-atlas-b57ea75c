@@ -1,0 +1,112 @@
+---
+title: "Global flags — pay CLI options for all commands"
+description: "Flags available on every pay command. Control network mode, auto-pay, output format, and the Payment Debugger. Key flags: --sandbox, --mainnet, --yolo."
+---
+
+Every `pay` command accepts a shared set of flags that control network selection, payment behavior, output format, and debugging. These flags appear before the subcommand name and apply to the entire invocation.
+
+```bash
+pay [GLOBAL FLAGS] <subcommand> [subcommand args]
+```
+
+## Network flags
+
+Three mutually exclusive flags pin the Solana network for the current invocation. Without any of them, the network is read from each individual 402 challenge response.
+
+<ParamField path="--sandbox" type="flag" optional>
+  Shorthand: `-s`
+
+  Force `network=localnet` and route to the hosted Surfpool RPC at `https://402.surfnet.dev:8899`. Ephemeral wallets are generated automatically and funded on first use via Surfpool cheat codes. Useful for development and testing without spending real USDC.
+
+  Conflicts with `--mainnet`.
+</ParamField>
+
+<ParamField path="--mainnet" type="flag" optional>
+  Force `network=mainnet` and use the wallet bound to `mainnet` in `~/.config/pay/accounts.yml`. Overrides the network a 402 challenge advertises — useful when you know you want to pay from mainnet regardless of what the server says.
+
+  Conflicts with `--sandbox`.
+</ParamField>
+
+<ParamField path="--local" type="flag" optional>
+  Like `--sandbox` but routes to a local Surfpool instance at `http://localhost:8899` instead of the hosted one. Use this when you are running `solana-test-validator` or a local Surfpool fork yourself.
+
+  Conflicts with `--mainnet`.
+</ParamField>
+
+## Payment behavior
+
+<ParamField path="--yolo" type="flag" optional>
+  Automatically satisfy 402 challenges after the user approves a spending cap. `pay` enforces the cap and stops before the budget can be exceeded. This flag is implied when the `NO_DNA` environment variable is set.
+
+  HTTP tool commands (`pay curl`, `pay wget`, `pay http`, `pay fetch`) always auto-pay regardless of this flag — Touch ID / biometrics is the approval gate for those commands, not the TUI.
+</ParamField>
+
+## Output and diagnostics
+
+<ParamField path="--output" type="text | json" optional>
+  Output format for status messages. Defaults to `json` when `NO_DNA` is set or when stdout is piped to another process. Use `--output text` to force human-readable output even in a pipe.
+</ParamField>
+
+<ParamField path="--verbose" type="flag" optional>
+  Shorthand: `-v`
+
+  Show verbose tracing logs and payment details. When a 402 challenge is encountered in auto-pay mode, prints the protocol, amount, currency, and payment status to stderr. Also activates `pay=info,warn` tracing level.
+</ParamField>
+
+<ParamField path="--debugger" type="flag" optional>
+  Launch the Payment Debugger proxy on port `1402` before making the request. All MCP curl requests are routed through the proxy. The Payment Debugger UI is served at `http://127.0.0.1:1402/`. This flag is automatically enabled when using `pay --sandbox server start`.
+</ParamField>
+
+## Account selection
+
+<ParamField path="--account" type="string" optional>
+  Use a specific named account from `~/.config/pay/accounts.yml` instead of the default. For `--local` and `--sandbox` modes, this selects a wallet within the `localnet` network bucket.
+
+  ```bash
+  pay --account mywork curl https://api.example.com/paid-endpoint
+  ```
+</ParamField>
+
+## Examples
+
+<Tabs>
+  <Tab title="Sandbox request">
+    ```bash
+    # Make a paid request against the sandbox — ephemeral wallet created automatically
+    pay --sandbox curl https://api.example.com/paid-endpoint
+    ```
+  </Tab>
+  <Tab title="Mainnet with verbose output">
+    ```bash
+    # Force mainnet, show payment details
+    pay --mainnet --verbose curl https://api.example.com/paid-endpoint
+    ```
+  </Tab>
+  <Tab title="Named account">
+    ```bash
+    # Use a specific account for payment
+    pay --account alice curl https://api.example.com/paid-endpoint
+    ```
+  </Tab>
+  <Tab title="Debugger mode">
+    ```bash
+    # Launch Payment Debugger alongside request
+    pay --debugger curl https://api.example.com/paid-endpoint
+    # Open http://127.0.0.1:1402/ to inspect the payment flow
+    ```
+  </Tab>
+  <Tab title="JSON output">
+    ```bash
+    # Machine-readable output for scripting
+    pay --output json fetch https://api.example.com/paid-endpoint | jq .
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  The `--sandbox` flag is the recommended way to develop and test payment flows. It generates an ephemeral wallet, funds it via Surfpool, and targets localnet so no real funds are involved.
+</Note>
+
+<Tip>
+  Use `--verbose` together with `--sandbox` during development to see exactly what protocol and amount each 402 challenge requires before paying it.
+</Tip>

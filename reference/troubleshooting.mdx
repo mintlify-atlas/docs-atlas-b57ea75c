@@ -1,0 +1,244 @@
+---
+title: 'Troubleshooting common pay issues'
+description: 'Solutions for the most common pay errors: auth failures on Linux, 402 loops, missing accounts, RPC errors, biometric prompts, and 1Password CLI problems.'
+---
+
+This page covers errors and unexpected behaviour you may encounter when using `pay`. Each section describes the symptom, its cause, and the steps to resolve it.
+
+## Account and setup errors
+
+<AccordionGroup>
+  <Accordion title='"No account configured" — pay exits immediately'>
+    **Symptom:** `pay curl`, `pay topup`, or other commands exit with an error like "No account configured" or "No active account".
+
+    **Cause:** `pay` could not find a signing account. It looks in `accounts.yml`, then `PAY_ACTIVE_ACCOUNT`, then the config file `keypair` field, then the OS keystore directly.
+
+    **Resolution:**
+    1. Run `pay setup` to create a new account backed by your OS keystore (Touch ID on macOS, Windows Hello on Windows, GNOME Keyring on Linux, or 1Password).
+    2. Alternatively, set `keypair = "~/.config/solana/id.json"` in `~/.config/pay/pay.toml` to use an existing keypair file.
+    3. For sandbox testing, use `pay --sandbox curl ...` — this loads an ephemeral funded keypair automatically.
+  </Accordion>
+
+  <Accordion title='"auth failed" — Linux (GNOME Keyring / polkit)'>
+    **Symptom:** `pay topup`, `pay curl`, or any command that accesses the keypair fails with "auth failed" on Linux.
+
+    **Cause:** GNOME Keyring uses polkit for authorization. `pay` needs a polkit policy installed before it can prompt for your password or fingerprint.
+
+    **Resolution:** Install the polkit policy shipped in the repository:
+
+    ```bash
+    sudo cp rust/config/polkit/sh.pay.unlock-keypair.policy /usr/share/polkit-1/actions/
+    ```
+
+    After copying the file, run your command again. You should see a polkit dialog asking for your password.
+
+    <Note>
+      This is a one-time setup step. Once the policy is installed, future `pay` commands will prompt via the standard polkit dialog.
+    </Note>
+  </Accordion>
+
+  <Accordion title='Touch ID prompt not appearing (macOS)'>
+    **Symptom:** `pay` runs but no Touch ID dialog appears, and the command hangs or fails authentication silently.
+
+    **Cause:** Touch ID prompts require the command to run in a context with access to the Secure Enclave. This can fail if the terminal does not have the necessary entitlements or if you are running via SSH.
+
+    **Resolution:**
+    - Run `pay` directly in a local terminal session, not over SSH.
+    - Check **System Settings → Privacy & Security → Accessibility** to ensure your terminal application has the required permissions.
+    - If the account was created with `auth_required: false`, Touch ID will not prompt regardless.
+  </Accordion>
+
+  <Accordion title='Windows Hello prompt not appearing'>
+    **Symptom:** `pay` commands that require a signer do not show a Windows Hello dialog on Windows.
+
+    **Cause:** Windows Hello requires a TPM or PIN to be configured. If neither is available or the credential was stored without Windows Hello, the prompt will not appear.
+
+    **Resolution:**
+    - Ensure Windows Hello is configured in **Settings → Accounts → Sign-in options**.
+    - Re-run `pay setup` to recreate the credential with Windows Hello enabled.
+    - For CI or scripted environments, use a keypair file instead: set `keypair = "path/to/id.json"` in `pay.toml`.
+  </Accordion>
+
+  <Accordion title='1Password "op CLI not found"'>
+    **Symptom:** After choosing 1Password during `pay setup`, `pay` exits with an error saying the `op` CLI was not found.
+
+    **Cause:** `pay` delegates 1Password authentication to the `op` command-line tool. It must be installed and signed in.
+
+    **Resolution:**
+    1. Install the 1Password CLI: https://developer.1password.com/docs/cli/get-started
+    2. Sign in with `op signin`.
+    3. Verify with `op whoami`.
+    4. Run `pay setup` again and choose 1Password.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Payment and 402 errors
+
+<AccordionGroup>
+  <Accordion title='402 returned again after payment ("payment rejected by verifier")'>
+    **Symptom:** `pay` successfully signs and submits the payment, but the server still returns 402 on the retry.
+
+    **Cause:** The server's payment verifier rejected the payment proof. This can happen for several reasons:
+
+    - The payment was submitted to the wrong network (e.g. devnet payment for a mainnet endpoint).
+    - The transaction was submitted but not yet confirmed when the server checked.
+    - The paid amount was less than the required amount.
+    - The payment proof token expired before the retry reached the server.
+    - An MPP challenge secret mismatch between the client and server.
+
+    **Resolution:**
+    - Check that you are using the correct network (`--mainnet`, `--devnet`, or `--sandbox`).
+    - Retry the command — transient confirmation delays resolve themselves on the next attempt.
+    - Inspect the response body for a `reason` field describing why the payment was rejected.
+    - Enable verbose logging to see the full challenge/response cycle: `pay --verbose curl ...`.
+  </Accordion>
+
+  <Accordion title='"No MPP challenge matched the active network filter"'>
+    **Symptom:** `pay` exits with this error when attempting to pay a 402 challenge.
+
+    **Cause:** The server advertised an MPP challenge for a different network than the one `pay` is configured to use. For example, the server expects mainnet USDC but `pay` is in sandbox/devnet mode.
+
+    **Resolution:**
+    - Add the correct network flag: `pay --mainnet curl ...` for mainnet endpoints.
+    - If you own the server, check that `operator.network` in your provider YAML matches the network your clients are expected to use.
+    - Unset `PAY_NETWORK_ENFORCED` if you previously set it for a different environment.
+  </Accordion>
+
+  <Accordion title='"Fee payer enabled but no signer configured"'>
+    **Symptom:** `pay server start` exits with this error.
+
+    **Cause:** The provider YAML has `operator.fee_payer: true` but no `operator.signer` block is configured, and the server was not started with `--sandbox` (which auto-loads a localnet ephemeral signer).
+
+    **Resolution:**
+    Add a signer to your provider YAML:
+
+    ```yaml
+    operator:
+      fee_payer: true
+      signer:
+        backend: file
+        path: ~/.config/solana/id.json
+    ```
+
+    Or use `--sandbox` for local development: `pay server start --sandbox spec.yml`.
+  </Accordion>
+
+  <Accordion title='"No recipient specified"'>
+    **Symptom:** `pay server start` exits with this error.
+
+    **Cause:** The provider YAML does not have `operator.recipient` set, and the `--recipient` CLI flag was not passed.
+
+    **Resolution:**
+    Either add a recipient to the YAML:
+
+    ```yaml
+    operator:
+      recipient: "CNR1b172rotbSG6kCpfR76KB2ios2y7X4p8yEEc7pjLu"
+    ```
+
+    Or pass it on the command line: `pay server start --recipient <PUBKEY> spec.yml`.
+  </Accordion>
+
+  <Accordion title='"Failed to parse 402 challenge from response"'>
+    **Symptom:** `pay` sees a 402 but cannot understand the payment challenge and exits with this error.
+
+    **Cause:** The server returned a 402 with a malformed `WWW-Authenticate` header or a body that does not match the expected MPP or x402 challenge format.
+
+    **Resolution:**
+    - Verify the endpoint is actually a `pay`-compatible API (MPP or x402).
+    - Enable verbose logging to see the raw response headers: `RUST_LOG=pay=debug pay curl ...`.
+    - If you own the server, validate your provider YAML with `pay server start --dry-run spec.yml`.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Network and RPC errors
+
+<AccordionGroup>
+  <Accordion title='Connection refused or RPC timeout'>
+    **Symptom:** Commands that touch the Solana network fail with connection refused, timeout, or similar network errors.
+
+    **Cause:** The configured RPC URL is unreachable.
+
+    **Resolution:**
+    - For local development, ensure `solana-test-validator` is running.
+    - Override the RPC URL: `PAY_RPC_URL=https://api.devnet.solana.com pay topup`.
+    - Or set it permanently in `~/.config/pay/pay.toml`: `rpc_url = "https://api.mainnet-beta.solana.com"`.
+    - For sandbox commands, `--sandbox` uses the hosted sandbox RPC automatically.
+  </Accordion>
+
+  <Accordion title='Insufficient funds for transaction fee'>
+    **Symptom:** A transaction fails with an insufficient funds error even though the wallet balance appears to cover the payment amount.
+
+    **Cause:** Solana transactions require SOL for transaction fees, separate from SPL token balances. An account can hold USDC but have no SOL for fees.
+
+    **Resolution:**
+    - Run `pay topup` to fund the account with devnet/sandbox SOL.
+    - For mainnet, ensure the wallet holds a small amount of SOL (0.01 SOL is typically sufficient for many transactions).
+    - If `operator.fee_payer: true` is set in your server YAML, the operator sponsors fees and clients do not need SOL.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Debugging tools
+
+### Verbose logging
+
+Add `--verbose` to any `pay` command to enable detailed output including challenge parsing, transaction construction, and retry logic:
+
+```bash
+pay --verbose curl https://api.example.com/endpoint
+```
+
+### JSON output
+
+Use `--output json` to get structured output suitable for piping to `jq`:
+
+```bash
+pay --output json curl https://api.example.com/endpoint | jq .
+```
+
+### Internal tracing with RUST_LOG
+
+For low-level debugging, set `RUST_LOG` to enable Rust tracing output:
+
+```bash
+# Show all pay-internal debug logs
+RUST_LOG=pay=debug pay curl https://api.example.com/endpoint
+
+# Show debug logs from pay and warnings from everything else
+RUST_LOG=pay=debug,warn pay curl https://api.example.com/endpoint
+
+# Full trace (very verbose)
+RUST_LOG=trace pay curl https://api.example.com/endpoint
+```
+
+### Payment Debugger
+
+The Payment Debugger is a local web UI that visualizes every 402 challenge-response cycle as a sequence diagram. Start it alongside your server:
+
+```bash
+pay server start --debugger spec.yml
+```
+
+Or run the bundled demo (no spec required):
+
+```bash
+pay server demo
+```
+
+A hosted version is also available at `https://payment-debugger.vercel.app`.
+
+### Environment variable quick reference
+
+| Variable | Use |
+|---|---|
+| `PAY_RPC_URL` | Override Solana RPC URL for all commands. |
+| `PAY_ACTIVE_ACCOUNT` | Force a specific account name from `accounts.yml`. |
+| `PAY_NETWORK_ENFORCED` | Restrict to a specific network; reject challenges from others. |
+| `RUST_LOG` | Enable internal Rust tracing (e.g. `pay=debug`). |
+| `PAY_CONFIG` | Override the config file path. |

@@ -1,0 +1,212 @@
+---
+title: "pay account — manage wallets and keypairs"
+description: "pay account subcommands: new, import, list, export, default, remove. Also covers pay whoami for balance checks. Key flags: --backend, --vault, --force."
+---
+
+The `pay account` command group manages the wallets that `pay` uses to sign payments. Each account is a named ed25519 keypair stored in a platform-native secure keystore. Accounts are organized by network (`mainnet`, `localnet`) inside `~/.config/pay/accounts.yml`.
+
+Running `pay account` without a subcommand lists all accounts and prints the available subcommands.
+
+```bash
+pay account           # list accounts + show subcommands
+pay accounts          # alias for pay account
+```
+
+## Subcommands
+
+### pay account new
+
+Create a new named account and store it securely. After key generation, `pay` runs the funding flow so you can top up immediately.
+
+```bash
+pay account new <name> [--backend <backend>] [--vault <vault>] [--force]
+```
+
+<ParamField path="name" type="string" required>
+  Account name. Used as the key identifier in `accounts.yml` and displayed in `pay account list`.
+</ParamField>
+
+<ParamField path="--backend" type="string" optional>
+  Storage backend for the keypair. Accepted values:
+
+  - `keychain` — macOS Keychain with Touch ID (macOS only)
+  - `gnome-keyring` — GNOME Keyring with password prompt (Linux only)
+  - `windows-hello` — Windows Credential Manager with Hello (Windows only)
+  - `1password` — 1Password CLI (`op`) on any platform
+
+  When omitted and a TTY is available, `pay` shows an interactive picker.
+</ParamField>
+
+<ParamField path="--vault" type="string" optional>
+  1Password vault name. Only applies when `--backend=1password`.
+</ParamField>
+
+<ParamField path="--force" type="flag" optional>
+  Overwrite an existing account with the same name. The previous keypair is replaced in the keystore.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Create account with interactive backend picker
+pay account new work
+
+# macOS Keychain explicitly
+pay account new work --backend keychain
+
+# 1Password with specific vault
+pay account new work --backend 1password --vault "Developer Keys"
+```
+
+### pay account import
+
+Import an existing Solana keypair from a JSON key file. The JSON file must contain a 64-byte array (the standard Solana CLI `--keypair` format). The key is imported into the selected backend and registered in `accounts.yml`.
+
+```bash
+pay account import <name> <file> [--backend <backend>] [--vault <vault>]
+```
+
+<ParamField path="name" type="string" required>
+  Account name to register the imported key under.
+</ParamField>
+
+<ParamField path="file" type="string" required>
+  Path to the JSON key file. Supports `~` expansion.
+</ParamField>
+
+<ParamField path="--backend" type="string" optional>
+  Target backend. Same options as `pay account new`.
+</ParamField>
+
+<ParamField path="--vault" type="string" optional>
+  1Password vault name (only for `--backend=1password`).
+</ParamField>
+
+**Example:**
+
+```bash
+pay account import work ~/Downloads/my-keypair.json --backend keychain
+```
+
+### pay account list
+
+List all registered accounts grouped by network, including their pubkeys, keystore backends, and current balances. Balances are fetched in a single batch RPC call per network to avoid rate limiting.
+
+```bash
+pay account list
+pay account ls    # alias
+```
+
+The active account for each network is shown with a `●` marker.
+
+### pay account default
+
+Set the default (active) account for mainnet payments.
+
+```bash
+pay account default <name>
+```
+
+<ParamField path="name" type="string" required>
+  Account name to set as the default for the `mainnet` network.
+</ParamField>
+
+### pay account export
+
+Export an account keypair to a JSON file compatible with the Solana CLI. The output file is created with `0600` permissions on Unix systems.
+
+```bash
+pay account export <name> [path]
+```
+
+<ParamField path="name" type="string" required>
+  Account name to export.
+</ParamField>
+
+<ParamField path="path" type="string" optional>
+  Output path. Defaults to `./pay-account-<name>-<pubkey>.json`. Pass `-` to print to stdout.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Export to default filename
+pay account export work
+
+# Export to specific path
+pay account export work ~/backup/work-keypair.json
+
+# Print to stdout
+pay account export work -
+```
+
+### pay account remove
+
+Permanently delete an account. The keypair is removed from the keystore backend and the entry is removed from `accounts.yml`. `pay` offers to export the keypair first and asks for confirmation before deleting.
+
+```bash
+pay account remove <name> [--sandbox] [--yes]
+pay account rm <name>        # alias
+pay account destroy <name>  # alias
+```
+
+<ParamField path="name" type="string" required>
+  Account name to remove.
+</ParamField>
+
+<ParamField path="--sandbox" type="flag" optional>
+  Remove from the `localnet` network instead of `mainnet`.
+</ParamField>
+
+<ParamField path="--yes" type="flag" optional>
+  Skip the confirmation prompt. Use with caution.
+</ParamField>
+
+**Example:**
+
+```bash
+pay account remove old-account
+```
+
+<Warning>
+  Account removal is irreversible. If you have not exported the keypair and the wallet holds funds, those funds are permanently inaccessible. Always export first.
+</Warning>
+
+## pay whoami
+
+Show the current system user, the active mainnet account with its pubkey, and its non-zero stablecoin balances (USDC, USDT, etc.) fetched from the configured RPC endpoint.
+
+```bash
+pay whoami
+```
+
+**Example output:**
+
+```
+alice
+
+● alice  mainnet  7xKp...3qMn
+    7.00 USDC  0.0123 SOL
+```
+
+<Info>
+  `pay whoami` combines the output of the system `whoami` command with your pay account details, so you can quickly confirm both your OS identity and your wallet state in one command.
+</Info>
+
+## Account storage
+
+Accounts are stored in `~/.config/pay/accounts.yml`. The file records each account's name, network, public key, keystore backend, and optional vault or 1Password account reference. The private key itself is never written to this file — it remains in the keystore backend.
+
+```yaml
+accounts:
+  mainnet:
+    alice:
+      keystore: apple-keychain
+      pubkey: 7xKp...3qMn
+      active: true
+      auth_required: true
+  localnet:
+    default:
+      keystore: ephemeral
+      pubkey: 4bRt...9nLp
+```

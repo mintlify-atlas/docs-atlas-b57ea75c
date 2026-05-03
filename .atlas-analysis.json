@@ -1,0 +1,103 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "Solanapay",
+  "projectDescription": "A CLI payment layer for HTTP that transparently handles 402 Payment Required challenges using stablecoin signing on Solana, with built-in MCP server support for AI agents.",
+  "theme": "luma",
+  "primaryColor": "#25e7b1",
+  "lightColor": "#6a7de2",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/how-it-works",
+              "concepts/payment-protocols",
+              "concepts/wallets-and-accounts"
+            ]
+          },
+          {
+            "group": "CLI Reference",
+            "pages": [
+              "cli/global-flags",
+              "cli/setup",
+              "cli/http-commands",
+              "cli/account",
+              "cli/server",
+              "cli/skills",
+              "cli/send-topup"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/ai-agents",
+              "guides/payment-gateway",
+              "guides/payment-debugger",
+              "guides/secure-key-storage"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/provider-spec",
+              "reference/configuration",
+              "reference/typescript-sdk",
+              "reference/troubleshooting"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Transparent HTTP 402 payment handling for curl, wget, HTTPie, and built-in fetch",
+    "Supports both MPP (Machine Payments Protocol) and x402 payment standards on Solana",
+    "Built-in MCP server for AI agent integration with Claude Code, Codex, and Cursor",
+    "Skills catalog to discover and install paid API providers",
+    "Payment gateway server to monetize APIs with YAML-based spec definitions",
+    "Payment Debugger UI for visualizing 402 challenge-response cycles",
+    "Secure key storage via macOS Keychain, Windows Credential Manager, GNOME Keyring, or 1Password",
+    "Sandbox mode with ephemeral wallets auto-funded via Surfpool",
+    "Session payments (push and pull mode) for pay-per-use streaming APIs"
+  ],
+  "publicApiSurface": [
+    "pay setup",
+    "pay curl <args>",
+    "pay wget <args>",
+    "pay http <args>",
+    "pay fetch <url>",
+    "pay claude",
+    "pay codex",
+    "pay account [new|import|list|export|destroy]",
+    "pay whoami",
+    "pay send <recipient> <amount>",
+    "pay topup",
+    "pay server start <spec.yml>",
+    "pay server demo",
+    "pay server scaffold",
+    "pay skills search <query>",
+    "pay skills endpoints <provider>",
+    "pay skills add <source>",
+    "pay skills update",
+    "pay install <source>",
+    "pay mcp",
+    "--sandbox",
+    "--mainnet",
+    "--yolo",
+    "--debugger",
+    "--account <name>",
+    "--output [text|json]"
+  ]
+}

@@ -1,0 +1,264 @@
+---
+title: "pay skills — browse and manage paid API providers"
+description: "pay skills subcommands search, list, add, remove, update, build, validate, and probe the paid API provider catalog. Also covers pay install shorthand."
+---
+
+The `pay skills` command group manages the local catalog of paid API providers. The catalog is a JSON index of services, each with endpoint definitions, pricing, and gateway URLs. `pay` validates requests against this catalog before signing any payment to ensure you are only paying endpoints you have explicitly added.
+
+```bash
+pay skills <subcommand> [flags]
+pay install <source>   # shorthand for pay skills add
+pay -i <source>        # same shorthand
+```
+
+## pay skills search
+
+Search for API providers by keyword. Results adapt based on how many services match:
+
+- **Single service match**: shows all endpoints (equivalent to `pay skills endpoints`)
+- **Multiple services**: condensed view — metered endpoints first, capped at 5 per service, with a hint to drill down
+
+```bash
+pay skills search [query] [--category <category>] [--json]
+```
+
+<ParamField path="query" type="string" optional>
+  Keyword to search for. Matches service names, endpoint paths, and descriptions. When omitted, lists all providers.
+</ParamField>
+
+<ParamField path="--category" type="string" optional>
+  Shorthand: `-c`
+
+  Filter results by category. Common categories: `ai_ml`, `data`, `compute`, `maps`.
+</ParamField>
+
+<ParamField path="--json" type="flag" optional>
+  Output results as JSON instead of a table. Useful for scripting.
+</ParamField>
+
+**Examples:**
+
+```bash
+# Search for Gemini providers
+pay skills search "gemini"
+
+# Search by category
+pay skills search --category ai_ml
+
+# List everything
+pay skills search
+
+# JSON output
+pay skills search "bigquery" --json
+```
+
+## pay skills endpoints
+
+List all endpoints for a specific service and resource, with pricing indicators. Metered endpoints are marked with `$`.
+
+```bash
+pay skills endpoints <service> <resource> [--json]
+```
+
+<ParamField path="service" type="string" required>
+  Service name or fully-qualified name (FQN). For example: `bigquery` or `solana-foundation/google/bigquery`.
+</ParamField>
+
+<ParamField path="resource" type="string" required>
+  Resource name within the service. For example: `jobs`, `datasets`, `images`.
+</ParamField>
+
+<ParamField path="--json" type="flag" optional>
+  Output as JSON.
+</ParamField>
+
+**Examples:**
+
+```bash
+# List endpoints for stableenrich
+pay skills endpoints stableenrich enrichment
+
+# List BigQuery jobs endpoints
+pay skills endpoints bigquery jobs
+
+# JSON output
+pay skills endpoints bigquery jobs --json
+```
+
+## pay skills add
+
+Add a provider source to the catalog. Accepts a GitHub `org/repo` shorthand or a full URL to a catalog JSON file. After adding, the catalog cache is updated automatically.
+
+```bash
+pay skills add <source>
+```
+
+<ParamField path="source" type="string" required>
+  Provider source — GitHub `org/repo` shorthand (for example `solana-foundation/pay-skills`) or a full URL to a `skills.json` catalog file.
+</ParamField>
+
+**Example:**
+
+```bash
+pay skills add solana-foundation/pay-skills
+```
+
+## pay skills remove
+
+Remove a provider source from the configuration. The provider's endpoints are no longer available for catalog validation.
+
+```bash
+pay skills remove <provider>
+pay skills rm <provider>     # alias
+```
+
+<ParamField path="provider" type="string" required>
+  Provider source string to remove (as originally passed to `pay skills add`).
+</ParamField>
+
+## pay skills list
+
+List all configured provider sources.
+
+```bash
+pay skills list
+pay skills ls    # alias
+```
+
+## pay skills update
+
+Refresh the local skills cache from all configured sources. Run this after adding a new source or to pick up new endpoints published to an existing source.
+
+```bash
+pay skills update
+```
+
+## pay skills build
+
+Build a skills index from a local `pay-skills` registry directory. The registry must have `providers/`, `affiliates/`, and `aggregators/` subdirectories. Outputs `dist/skills.json` and per-provider detail files.
+
+This command is primarily for catalog maintainers, not end users.
+
+```bash
+pay skills build [path] [flags]
+```
+
+<ParamField path="path" type="string" optional>
+  Path to the registry directory. Defaults to `.`.
+</ParamField>
+
+<ParamField path="--base-url" type="string" optional>
+  CDN base URL for detail file references. Defaults to `https://storage.googleapis.com/pay-skills/v1`.
+</ParamField>
+
+<ParamField path="--output" type="string" optional>
+  Shorthand: `-o`
+
+  Output directory. Defaults to `<path>/dist`.
+</ParamField>
+
+<ParamField path="--no-probe" type="flag" optional>
+  Skip live probing of endpoints. Faster, but probe-derived metadata (pricing, protocol, supported currencies) is not included.
+</ParamField>
+
+<ParamField path="--probe-timeout" type="integer" optional>
+  Per-endpoint probe timeout in seconds. Defaults to `10`.
+</ParamField>
+
+<ParamField path="--probe-concurrency" type="integer" optional>
+  Maximum concurrent provider probes. Defaults to `5`.
+</ParamField>
+
+<ParamField path="--only" type="string" optional>
+  Comma-separated FQNs to rebuild. All other providers are copied from `--previous-dist`. Useful for fast partial rebuilds in CI.
+</ParamField>
+
+<ParamField path="--previous-dist" type="string" optional>
+  Path to a previously-built `dist/` directory. Required when `--only` is set.
+</ParamField>
+
+## pay skills validate
+
+Validate changed providers against Solana compatibility gates. Designed as a CI gate on pull requests: warns per non-Solana endpoint, errors when zero classifiable endpoints accept Solana stablecoins.
+
+```bash
+pay skills validate [path] [--files <files>] [--changed-from <ref>] [flags]
+```
+
+<ParamField path="--files" type="string[]" optional>
+  Specific provider `.md` files to validate (relative to `path`). Mutually exclusive with `--changed-from`.
+</ParamField>
+
+<ParamField path="--changed-from" type="string" optional>
+  Git ref to diff against. Validates every `providers/**/*.md` that changed between `<ref>` and `HEAD`. Typical CI use: `origin/main`.
+</ParamField>
+
+<ParamField path="--strict" type="flag" optional>
+  Treat every non-Solana endpoint warning as a blocking error.
+</ParamField>
+
+<ParamField path="--currencies" type="string" optional>
+  Accepted stablecoin symbols. Defaults to `USDC,USDT`.
+</ParamField>
+
+<ParamField path="--format" type="table | json | github" optional>
+  Output format. Use `github` for GitHub Actions inline annotations. Defaults to `table`.
+</ParamField>
+
+**CI example:**
+
+```bash
+pay skills validate . --changed-from origin/main --format github
+```
+
+## pay skills probe
+
+Probe provider endpoints to verify they return valid Solana 402 challenges. Reports which endpoints accept supported currencies and which return unexpected responses.
+
+```bash
+pay skills probe [path] [--files <files>] [flags]
+```
+
+<ParamField path="path" type="string" optional>
+  Path to the registry directory. Defaults to `.`.
+</ParamField>
+
+<ParamField path="--files" type="string[]" optional>
+  Specific provider files to probe. When omitted, probes all providers.
+</ParamField>
+
+<ParamField path="--currencies" type="string" optional>
+  Accepted stablecoin symbols. Defaults to `USDC,USDT`.
+</ParamField>
+
+<ParamField path="--timeout" type="integer" optional>
+  Per-endpoint timeout in seconds. Defaults to `10`.
+</ParamField>
+
+<ParamField path="--concurrency" type="integer" optional>
+  Maximum concurrent probes. Defaults to `5`.
+</ParamField>
+
+<ParamField path="--format" type="table | json" optional>
+  Output format. Defaults to `table`.
+</ParamField>
+
+## pay install (shorthand)
+
+`pay install` is a shorthand for `pay skills add`. It also has the alias `pay add` and the short flag `-i`.
+
+```bash
+pay install <source>
+pay add <source>        # alias
+pay -i <source>         # short flag
+```
+
+**Example:**
+
+```bash
+pay install solana-foundation/pay-skills
+```
+
+<Tip>
+  Run `pay skills search` with no arguments to see all providers in your current catalog. If the catalog is empty, run `pay install solana-foundation/pay-skills` to add the official Solana Foundation skills catalog.
+</Tip>

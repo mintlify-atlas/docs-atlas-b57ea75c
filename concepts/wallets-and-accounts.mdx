@@ -1,0 +1,298 @@
+---
+title: 'Wallet management and keypair storage backends in pay'
+description: 'How pay stores and resolves wallets using accounts.yml, network-based account organization, keystore backends, and ephemeral sandbox wallets.'
+---
+
+`pay` organizes your Solana wallets in a single YAML registry at `~/.config/pay/accounts.yml`. Accounts are grouped by Solana network, and each account points to a keystore backend that holds the actual secret key. This design keeps your private keys off disk in plaintext while giving `pay` a consistent, cross-platform way to sign payment transactions.
+
+## The accounts file
+
+The registry lives at `~/.config/pay/accounts.yml` (schema version 2). It maps network slugs to named accounts:
+
+```yaml
+version: 2
+
+accounts:
+  mainnet:
+    default:
+      keystore: apple-keychain
+      auth_required: true
+      pubkey: 7xKX...abc
+    work:
+      keystore: 1password
+      vault: Work
+      pubkey: 9yLM...def
+  localnet:
+    default:
+      keystore: ephemeral
+      auth_required: false
+      pubkey: ABc...
+      secret_key_b58: 5Kj...
+      created_at: 2026-04-10T12:34:56Z
+```
+
+The file is written with `0600` permissions (owner-read-only) on Unix systems.
+
+### Network slugs
+
+`pay` uses the following network slugs as keys in `accounts`:
+
+| Slug | Description |
+|---|---|
+| `mainnet` | Solana mainnet-beta — real funds, biometric auth required by default |
+| `devnet` | Solana devnet — test funds, no auth required by default |
+| `localnet` | Local or Surfpool sandbox — ephemeral wallets, no auth |
+
+When a 402 challenge specifies a network (e.g. `method_details.network: "mainnet"`), `pay` looks up the account registered under that same slug.
+
+### Active account selection
+
+When a network has multiple accounts, `pay` selects the **active** one using this rule:
+
+1. The account with `active: true` (if any).
+2. Otherwise, the first account alphabetically (accounts are stored in a `BTreeMap`).
+
+You can mark an account as active with `pay account default <name>`.
+
+## Account fields
+
+Each entry in `accounts.yml` corresponds to an `Account` struct:
+
+```rust
+// From crates/core/src/accounts.rs
+pub struct Account {
+    pub keystore: Keystore,
+    pub active: bool,
+    pub auth_required: Option<bool>,
+    pub pubkey: Option<String>,
+    pub vault: Option<String>,      // 1Password vault name
+    pub account: Option<String>,    // 1Password account UUID
+    pub path: Option<String>,       // file: backend path
+    pub secret_key_b58: Option<String>,  // ephemeral only
+    pub created_at: Option<String>, // ephemeral only
+}
+```
+
+The `pubkey` is cached in the YAML for display purposes (e.g. `pay whoami`) and can be read without triggering a keystore auth prompt. The actual secret key never appears in `accounts.yml` except for `ephemeral` accounts.
+
+## Keystore backends
+
+Each account's `keystore` field selects where the secret key is stored. The `signer_source` method on `Account` returns the source string used by the signer loader:
+
+```rust
+// From crates/core/src/accounts.rs
+pub fn signer_source(&self, name: &str) -> Option<String> {
+    match self.keystore {
+        Keystore::AppleKeychain => Some(format!("keychain:{name}")),
+        Keystore::GnomeKeyring => Some(format!("gnome-keyring:{name}")),
+        Keystore::WindowsHello => Some(format!("windows-hello:{name}")),
+        Keystore::OnePassword => Some(format!("1password:{name}")),
+        Keystore::File => Some(
+            self.path
+                .clone()
+                .unwrap_or_else(|| format!("~/.config/pay/{name}.json")),
+        ),
+        Keystore::Ephemeral => None,
+    }
+}
+```
+
+<AccordionGroup>
+  <Accordion title="macOS Keychain (apple-keychain)">
+    Stores the keypair in the macOS Keychain with an ACL that requires Touch ID or password confirmation before the secret is returned. The keystore is built from the `TouchId` auth gate paired with `AppleKeychainStore`:
+
+    ```rust
+    // From crates/keystore/src/lib.rs
+    pub fn apple_keychain() -> Self {
+        Self::new(macos::TouchId, macos::AppleKeychainStore, true)
+    }
+    ```
+
+    Source string format: `keychain:<account-name>`
+
+    This is the default backend on macOS when you run `pay setup`.
+  </Accordion>
+
+  <Accordion title="Windows Credential Manager (windows-hello)">
+    Stores the keypair in the Windows Credential Manager. Signing prompts Windows Hello (fingerprint, face, or PIN) before returning the secret:
+
+    ```rust
+    // From crates/keystore/src/lib.rs
+    pub fn windows_hello() -> Self {
+        Self::new(
+            windows::WindowsHelloAuth,
+            windows::WindowsCredentialStore,
+            true,
+        )
+    }
+    ```
+
+    Source string format: `windows-hello:<account-name>`
+  </Accordion>
+
+  <Accordion title="GNOME Keyring / Secret Service (gnome-keyring)">
+    Stores the keypair in the GNOME Secret Service via the D-Bus Secret Service API. Authentication uses polkit, which prompts for password or fingerprint depending on your desktop environment's configuration:
+
+    ```rust
+    // From crates/keystore/src/lib.rs
+    pub fn gnome_keyring() -> Self {
+        Self::new(linux::Polkit, linux::SecretServiceStore, true)
+    }
+    ```
+
+    Source string format: `gnome-keyring:<account-name>`
+
+    On a fresh Linux install, you may need to install the polkit policy once:
+
+    ```bash
+    sudo cp rust/config/polkit/sh.pay.unlock-keypair.policy \
+      /usr/share/polkit-1/actions/
+    ```
+  </Accordion>
+
+  <Accordion title="1Password vault (1password)">
+    Stores the keypair as a Crypto Wallet item in a 1Password vault via the `op` CLI. The auth gate signs out and back in on every access, forcing the 1Password desktop app to prompt for biometrics or password:
+
+    ```rust
+    // From crates/keystore/src/lib.rs
+    pub fn onepassword(account: Option<String>) -> Self {
+        Self::new(
+            store::OnePasswordAuth::new(account.clone()),
+            store::OnePasswordStore::new(account),
+            true,
+        )
+    }
+    ```
+
+    Source string format: `1password:<account-name>`
+
+    Optionally specify a vault with `--vault <name>` during `pay account new`. Requires the [1Password CLI (`op`)](https://developer.1password.com/docs/cli/) to be installed and authenticated.
+  </Accordion>
+
+  <Accordion title="File-based keypair (file)">
+    Loads the keypair from a JSON file on disk (a 64-byte array encoded as a JSON number array, the same format as the Solana CLI). Suitable for CI pipelines, Docker containers, and scripting where interactive biometric prompts are not available:
+
+    ```yaml
+    mainnet:
+      ci-deploy:
+        keystore: file
+        path: /home/runner/.config/solana/deploy.json
+        auth_required: false
+    ```
+
+    If `path` is omitted, `pay` defaults to `~/.config/pay/<account-name>.json`.
+
+    Source string format: `<path>` (the resolved file path)
+
+    <Warning>
+      File-based keys are only as secure as the file permissions on your system. For production mainnet use, prefer a hardware-backed backend.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="Ephemeral inline keypair (ephemeral)">
+    The secret key is stored directly in `accounts.yml` as a Base58-encoded 64-byte keypair. This is used exclusively for throwaway wallets on sandbox, devnet, and localnet — it is never used for mainnet accounts.
+
+    Ephemeral accounts are auto-generated when you run with `--sandbox` and no localnet wallet exists yet. The `created_at` timestamp is stored to help identify older wallets that may have been defunded by faucet resets.
+
+    ```yaml
+    localnet:
+      default:
+        keystore: ephemeral
+        auth_required: false
+        pubkey: ABc...xyz
+        secret_key_b58: 5Kj...
+        created_at: 2026-04-10T12:34:56Z
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Auth required
+
+The `auth_required` field controls whether loading the secret key triggers the keystore's authentication gate (Touch ID, Windows Hello, polkit prompt, etc.).
+
+```rust
+// From crates/core/src/accounts.rs
+pub fn default_auth_required_for_network(network: &str) -> bool {
+    network == MAINNET_NETWORK
+}
+```
+
+- **Mainnet accounts** — `auth_required` defaults to `true`. Every payment signing request triggers a biometric/password prompt.
+- **Devnet and localnet accounts** — `auth_required` defaults to `false`. Useful for automated testing and development.
+- **Override** — Set `auth_required: false` explicitly in `accounts.yml` to skip prompts for a specific account on any network (use with care on mainnet).
+
+## Ephemeral and sandbox wallets
+
+When you run `pay --sandbox <command>`, `pay` checks `accounts.yml` for an existing ephemeral wallet under `localnet`. If none is found, it generates a new Ed25519 keypair and writes it directly into `accounts.yml`:
+
+```rust
+// From crates/core/src/accounts.rs
+fn generate_ephemeral_account() -> Account {
+    let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+    let verifying_key = signing_key.verifying_key();
+    // ...
+    Account {
+        keystore: Keystore::Ephemeral,
+        auth_required: Some(false),
+        pubkey: Some(bs58::encode(verifying_key.to_bytes()).into_string()),
+        secret_key_b58: Some(bs58::encode(&full).into_string()),
+        created_at: Some(now_rfc3339()),
+        // ...
+    }
+}
+```
+
+Surfpool then funds the wallet with test stablecoins on first use. The wallet is reused on all subsequent sandbox runs.
+
+<Note>
+  Ephemeral wallets are stored in plaintext in `accounts.yml`. They are intended only for sandbox/devnet usage. Never promote an ephemeral account to mainnet.
+</Note>
+
+## Managing accounts
+
+<Steps>
+  <Step title="Set up your first account">
+    Run the interactive setup wizard. On macOS this creates a Touch ID-protected keypair in the Keychain and funds it:
+
+    ```bash
+    pay setup
+    ```
+  </Step>
+
+  <Step title="List all accounts">
+    View all registered accounts across all networks, including their public keys and keystore backends:
+
+    ```bash
+    pay account list
+    ```
+  </Step>
+
+  <Step title="Add a named account">
+    Create an additional named account, optionally specifying the backend and vault:
+
+    ```bash
+    pay account new work
+    pay account new ci --backend file
+    pay account new secure --backend 1password --vault Work
+    ```
+  </Step>
+
+  <Step title="Check the active account">
+    Show the current system user, active mainnet account, and its stablecoin balances:
+
+    ```bash
+    pay whoami
+    ```
+  </Step>
+</Steps>
+
+## Configuration resolution order
+
+When `pay` needs to resolve which keypair to use for a non-payment command (e.g. `pay send`, `pay solana`), it follows this precedence order defined in `Config::default_active_account_name`:
+
+1. **`accounts.yml` default account** — the active or first-alphabetical account for mainnet.
+2. **`PAY_ACTIVE_ACCOUNT` env var** — overrides the accounts file for the current invocation.
+3. **`keypair` field in `pay.toml`** — the legacy config file path at `~/.config/pay/pay.toml`.
+4. **Legacy keystore probe** — directly checks macOS Keychain or GNOME Keyring for a `"default"` entry (for installs predating `accounts.yml`).
+
+For payment commands (`pay curl`, `pay wget`, etc.), account resolution goes through the network-aware `load_signer_for_network` path instead, using the `--sandbox` / `--mainnet` network override or the network advertised in the challenge.

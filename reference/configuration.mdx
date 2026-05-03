@@ -1,0 +1,118 @@
+---
+title: 'pay configuration file and environment variables'
+description: 'Reference for ~/.config/pay/pay.toml and all PAY_ environment variables. Covers auto_pay, log_format, rpc_url, keypair, and figment-based config layering.'
+---
+
+`pay` loads its configuration from a TOML file and a set of `PAY_`-prefixed environment variables. Environment variables take precedence over the file. All fields are optional — defaults are applied for any field that is not set.
+
+## Config file location
+
+`pay` searches for a config file in this order:
+
+1. Path given by the `PAY_CONFIG` environment variable (must exist or `pay` exits with an error).
+2. `./pay.toml` in the current working directory.
+3. `~/.config/pay/pay.toml` (the standard user-level location).
+
+If none of these files exist, `pay` starts with all defaults.
+
+## Config fields
+
+<ParamField path="auto_pay" type="boolean" default="false">
+  When `true`, `pay` automatically pays 402 challenges without prompting the user for confirmation. Useful in scripts and CI environments where interactive approval is not possible.
+</ParamField>
+
+<ParamField path="log_format" type="string" default="text">
+  Logging format for operational logs. Accepted values: `text` (human-readable, default) and `json` (structured, suitable for log aggregation pipelines).
+</ParamField>
+
+<ParamField path="rpc_url" type="string" default="http://localhost:8899">
+  Solana RPC URL used for local development commands (e.g. `pay topup`, `pay balance`). Blank or whitespace-only values fall back to the local default (`http://localhost:8899`). The sandbox RPC (`https://402.surfnet.dev:8899`) is used automatically when `--sandbox` is passed on the CLI.
+</ParamField>
+
+<ParamField path="keypair" type="string">
+  Path to a Solana keypair JSON file (the standard 64-byte array format produced by `solana-keygen`). Tilde expansion is applied. This is the legacy method for specifying a signer; the recommended approach is to use `pay setup` and the accounts keystore.
+</ParamField>
+
+## Config loading order
+
+`pay` uses [Figment](https://docs.rs/figment) to layer configuration sources. The final value for any field is the last non-default value found in this priority order (highest priority last):
+
+1. Built-in defaults (`auto_pay: false`, `log_format: text`, etc.)
+2. Config file (`pay.toml`)
+3. `PAY_`-prefixed environment variables
+
+This means an environment variable always wins over the config file.
+
+## Environment variables
+
+All `PAY_`-prefixed variables map directly to config fields. In addition, several variables control runtime behaviour that is not part of the config file.
+
+### Config file overrides
+
+| Variable | Config field | Description |
+|---|---|---|
+| `PAY_AUTO_PAY` | `auto_pay` | Set to `true` to skip payment confirmation prompts. |
+| `PAY_LOG_FORMAT` | `log_format` | `text` or `json`. |
+| `PAY_RPC_URL` | `rpc_url` | Override the Solana RPC URL. |
+| `PAY_KEYPAIR` | `keypair` | Path to a keypair JSON file. |
+| `PAY_CONFIG` | — | Override the config file path. |
+
+### Runtime variables
+
+These variables are not persisted to the config file; they are read at runtime by specific subsystems.
+
+| Variable | Description |
+|---|---|
+| `PAY_ACTIVE_ACCOUNT` | Name of the active account from `accounts.yml`, overriding the default account. Resolution order: `accounts.yml` default → `PAY_ACTIVE_ACCOUNT` → config file `keypair`. |
+| `PAY_NETWORK_ENFORCED` | When set, restricts the client to the specified network and rejects MPP challenges from other networks. |
+| `PAY_DEBUGGER_PROXY` | URL of a running Payment Debugger proxy. Used by `pay server start --debugger`. |
+| `PAY_MPP_CHALLENGE_SECRET` | HMAC secret for signing MPP challenges on the server side. |
+| `PAY_SESSION_SECRET` | Secret used to sign session vouchers. |
+| `PAY_FIBER_PROGRAM_ID` | Override the Fiber program ID on-chain address. |
+| `RUST_LOG` | Rust tracing filter (e.g. `pay=debug,warn`). Enables verbose internal logs. |
+
+<Note>
+  `PAY_ACTIVE_ACCOUNT` is the recommended way to switch between accounts in scripts.   Use `pay account default <name>` for interactive sessions — it sets the default in `accounts.yml`.
+</Note>
+
+## Sample config file
+
+```toml
+# ~/.config/pay/pay.toml
+
+# Automatically pay 402 challenges without prompting
+auto_pay = false
+
+# Log format: "text" (default) or "json"
+log_format = "text"
+
+# RPC URL for local commands (pay topup, pay balance, etc.)
+# Defaults to http://localhost:8899 when not set
+rpc_url = "https://api.mainnet-beta.solana.com"
+
+# Legacy keypair path (use `pay setup` instead for new installs)
+# keypair = "~/.config/solana/id.json"
+```
+
+## Active account resolution
+
+When `pay` needs a signer (for `pay curl`, `pay topup`, etc.) it resolves the active account in this order:
+
+<Steps>
+  <Step title="accounts.yml default">
+    If `~/.config/pay/accounts.yml` exists and has a default account set, that account is used. Accounts backed by a keystore (Keychain, GNOME Keyring, Windows Credential Manager, 1Password) require OS-level auth at this point.
+  </Step>
+  <Step title="PAY_ACTIVE_ACCOUNT env var">
+    If `PAY_ACTIVE_ACCOUNT` is set and non-empty, it overrides the `accounts.yml` default. The value is an account name as it appears in `accounts.yml`.
+  </Step>
+  <Step title="Config file keypair field">
+    If the config file has a non-blank `keypair` path, that file is loaded as a signer.
+  </Step>
+  <Step title="Legacy keystore probe">
+    As a final fallback, `pay` probes the OS keystore directly for an entry named `default` — Keychain on macOS, GNOME Keyring on Linux.
+  </Step>
+</Steps>
+
+<Warning>
+  If no account is found after all four steps, `pay` exits with "No account configured". Run `pay setup` to create an account.
+</Warning>
